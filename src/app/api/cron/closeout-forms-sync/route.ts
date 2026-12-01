@@ -50,10 +50,10 @@ async function fetchApptsByIds(ids: number[], key: string, token: string): Promi
   return out;
 }
 
-async function runSync(offices: string[], lookbackDays: number) {
+async function runSync(offices: string[], lookbackDays: number, sweepActive = false) {
   const results: any[] = [];
   const startedAt = new Date();
-  await setSyncStatus(`running: started ${startedAt.toISOString()}, offices ${offices.join(',')}`);
+  await setSyncStatus(`running: started ${startedAt.toISOString()}, offices ${offices.join(',')}${sweepActive ? ' [sweepActive]' : ''}`);
   for (const officeName of offices) {
     const cfg = OFFICES[officeName];
     if (!cfg?.key) continue;
@@ -64,9 +64,21 @@ async function runSync(offices: string[], lookbackDays: number) {
     const search = await frFetch(`${BASE_URL}/appointment/search?officeIDs=${cfg.officeId}&dateStart=${fmtDate(start)}&dateEnd=${fmtDate(end)}&status=1&authenticationKey=${cfg.key}&authenticationToken=${cfg.token}`);
     const apptIds: number[] = search.appointmentIDs || [];
     const appts = apptIds.length ? await fetchApptsByIds(apptIds, cfg.key, cfg.token) : [];
-    const coCustomerIds = [...new Set(appts
+    const coCustomerSet = new Set(appts
       .filter(a => CO_TYPE_IDS.has(parseInt(String(a.type || a.serviceTypeID || '0'))))
-      .map(a => String(a.customerID)).filter(x => x && x !== '0'))];
+      .map(a => String(a.customerID)).filter(x => x && x !== '0'));
+
+    // 1b) SWEEP mode: also include the customers of ALL currently-ACTIVE, non-FAR dispatch jobs in this office.
+    // The recent-appointment window (step 1) misses a closeout whose form was filed outside the window — those
+    // customers stay active forever. Sweeping active jobs re-checks them so a late/missed form is still caught.
+    if (sweepActive) {
+      const activeJobs = await prisma.dispatchJob.findMany({
+        where: { office: officeName, status: 'ACTIVE', hasFAR: false },
+        select: { customer: { select: { externalId: true } } },
+      }).catch(() => [] as any[]);
+      for (const j of activeJobs) { const id = j.customer?.externalId; if (id) coCustomerSet.add(String(id)); }
+    }
+    const coCustomerIds = [...coCustomerSet];
 
     // 2) Per-customer: fetch template-86 forms, upsert into the cache.
     let formsFound = 0, done = 0;
@@ -114,12 +126,15 @@ export async function GET(req: NextRequest) {
   const offices = officeParam ? [officeParam] : Object.keys(OFFICES);
   const lookbackDays = parseInt(sp.get('days') || '4'); // routine run: only recent CO customers (small/fast).
   // For a full catch-up, pass a bigger ?days= and run ONE office at a time (?office=) to stay under maxDuration.
+  // sweepActive=1 ALSO checks every currently-ACTIVE non-FAR job's customer — catches forms filed outside the
+  // recent-appointment window (the gap that left ~100 customers wrongly active). Run this daily per office.
+  const sweepActive = sp.get('sweepActive') === '1';
   const wait = sp.get('wait') === '1';
 
   if (!wait) {
-    waitUntil(runSync(offices, lookbackDays).catch(e => console.error('closeout-forms-sync bg error:', e)));
-    return NextResponse.json({ ok: true, started: true, offices, lookbackDays, note: 'Running in background. Add &wait=1 for results.' });
+    waitUntil(runSync(offices, lookbackDays, sweepActive).catch(e => console.error('closeout-forms-sync bg error:', e)));
+    return NextResponse.json({ ok: true, started: true, offices, lookbackDays, sweepActive, note: 'Running in background. Add &wait=1 for results.' });
   }
-  const results = await runSync(offices, lookbackDays);
+  const results = await runSync(offices, lookbackDays, sweepActive);
   return NextResponse.json({ ok: true, results });
 }
