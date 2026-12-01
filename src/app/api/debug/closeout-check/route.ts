@@ -12,7 +12,7 @@ const OFFICES: Record<string, any> = {
 };
 let chain: Promise<any> = Promise.resolve();
 function frFetch(url: string): Promise<any> {
-  const run = chain.then(async () => { await new Promise(r => setTimeout(r, 300)); const r = await fetch(url); return r.json(); });
+  const run = chain.then(async () => { await new Promise(r => setTimeout(r, 250)); const r = await fetch(url); return r.json(); });
   chain = run.catch(() => {});
   return run;
 }
@@ -22,23 +22,31 @@ export async function GET(req: NextRequest) {
   const officeName = sp.get('office') || 'ATX';
   const cfg = OFFICES[officeName];
   const auth = `authenticationKey=${cfg.key}&authenticationToken=${cfg.token}`;
-  // all ACTIVE non-FAR jobs in this office (candidates that a form could close)
+  const doFix = sp.get('confirm') === '1';
   const jobs = await prisma.dispatchJob.findMany({
     where: { office: officeName, status: 'ACTIVE', hasFAR: false },
     select: { id: true, closedOut: true, customer: { select: { externalId: true, name: true } } },
   });
   const affected: any[] = [];
-  let checked = 0;
-  const limit = parseInt(sp.get('limit') || '60');
-  for (const job of jobs.slice(0, limit)) {
+  for (const job of jobs) {
     const custId = job.customer?.externalId; if (!custId) continue;
-    checked++;
     const fs = await frFetch(`${BASE_URL}/form/search?customerID=${custId}&${auth}`);
     const ids = fs?.contractIDs || fs?.formIDs || [];
     if (!ids.length) continue;
     const fg = await frFetch(`${BASE_URL}/form/get?contractIDs=${ids.join(',')}${ids.length===1?','+ids[0]:''}&${auth}`);
     const co = (fg?.forms || fg?.contracts || []).filter((f: any) => parseInt(String(f.formTemplateID)) === CLOSEOUT_FORM_TEMPLATE_ID);
-    if (co.length) affected.push({ custId, name: job.customer?.name, formId: co[0].formID || co[0].contractID, dateAdded: co[0].dateAdded });
+    if (!co.length) continue;
+    const latest = co.map((f: any) => new Date(f.dateAdded)).sort((a: Date, b: Date) => b.getTime() - a.getTime())[0];
+    const formId = String(co[0].formID || co[0].contractID);
+    affected.push({ custId, name: job.customer?.name, formId, dateAdded: latest });
+    if (doFix) {
+      // cache the form + close the job
+      await prisma.closeoutForm.upsert({
+        where: { formId }, create: { office: officeName, customerId: custId, formId, formTemplateId: CLOSEOUT_FORM_TEMPLATE_ID, documentState: co[0].documentState || null, dateAdded: new Date(co[0].dateAdded) },
+        update: { dateAdded: new Date(co[0].dateAdded) },
+      }).catch(() => {});
+      await prisma.dispatchJob.update({ where: { id: job.id }, data: { closedOut: true, closedOutDate: latest, status: 'CLOSED', trapsDone: true } }).catch(() => {});
+    }
   }
-  return NextResponse.json({ office: officeName, activeNonFarJobs: jobs.length, checked, affectedCount: affected.length, affected });
+  return NextResponse.json({ office: officeName, activeNonFarJobs: jobs.length, affectedCount: affected.length, fixed: doFix, affected: affected.map(a => ({ ...a, dateAdded: a.dateAdded.toISOString().slice(0,10) })) });
 }
