@@ -22,12 +22,13 @@ export async function GET(req: NextRequest) {
   const officeName = sp.get('office') || 'ATX';
   const cfg = OFFICES[officeName];
   const auth = `authenticationKey=${cfg.key}&authenticationToken=${cfg.token}`;
-  const doFix = sp.get('confirm') === '1';
+  // ALL active jobs (both FAR and non-FAR) so we can REPORT which affected ones have FAR
   const jobs = await prisma.dispatchJob.findMany({
-    where: { office: officeName, status: 'ACTIVE', hasFAR: false },
-    select: { id: true, closedOut: true, customer: { select: { externalId: true, name: true } } }, orderBy: { customer: { externalId: "asc" } },
+    where: { office: officeName, status: 'ACTIVE' },
+    select: { id: true, closedOut: true, hasFAR: true, farDone: true, hasExclusion: true, hasTrapping: true, customer: { select: { externalId: true, name: true } } },
+    orderBy: { customer: { externalId: 'asc' } },
   });
-  const affected: any[] = [];
+  const noFar: any[] = [], withFar: any[] = [];
   for (const job of jobs) {
     const custId = job.customer?.externalId; if (!custId) continue;
     const fs = await frFetch(`${BASE_URL}/form/search?customerID=${custId}&${auth}`);
@@ -37,16 +38,11 @@ export async function GET(req: NextRequest) {
     const co = (fg?.forms || fg?.contracts || []).filter((f: any) => parseInt(String(f.formTemplateID)) === CLOSEOUT_FORM_TEMPLATE_ID);
     if (!co.length) continue;
     const latest = co.map((f: any) => new Date(f.dateAdded)).sort((a: Date, b: Date) => b.getTime() - a.getTime())[0];
-    const formId = String(co[0].formID || co[0].contractID);
-    affected.push({ custId, name: job.customer?.name, formId, dateAdded: latest });
-    if (doFix) {
-      // cache the form + close the job
-      await prisma.closeoutForm.upsert({
-        where: { formId }, create: { office: officeName, customerId: custId, formId, formTemplateId: CLOSEOUT_FORM_TEMPLATE_ID, documentState: co[0].documentState || null, dateAdded: new Date(co[0].dateAdded) },
-        update: { dateAdded: new Date(co[0].dateAdded) },
-      }).catch(() => {});
-      await prisma.dispatchJob.update({ where: { id: job.id }, data: { closedOut: true, closedOutDate: latest, status: 'CLOSED', trapsDone: true } }).catch(() => {});
-    }
+    const rec = { custId, name: job.customer?.name, closed: latest.toISOString().slice(0,10), hasFAR: job.hasFAR, farDone: job.farDone };
+    if (job.hasFAR) withFar.push(rec); else noFar.push(rec);
   }
-  return NextResponse.json({ office: officeName, activeNonFarJobs: jobs.length, affectedCount: affected.length, fixed: doFix, affected: affected.map(a => ({ ...a, dateAdded: a.dateAdded.toISOString().slice(0,10) })) });
+  return NextResponse.json({ office: officeName, totalActiveJobs: jobs.length,
+    affectedNoFAR: { count: noFar.length, list: noFar },
+    affectedWithFAR: { count: withFar.length, note: 'have closeout form AND a FAR — would NOT be auto-closed (need FAR completion); flagged for awareness', list: withFar },
+  });
 }
