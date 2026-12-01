@@ -12,7 +12,7 @@ const OFFICES: Record<string, any> = {
 };
 let chain: Promise<any> = Promise.resolve();
 function frFetch(url: string): Promise<any> {
-  const run = chain.then(async () => { await new Promise(r => setTimeout(r, 250)); const r = await fetch(url); return r.json(); });
+  const run = chain.then(async () => { await new Promise(r => setTimeout(r, 150)); const r = await fetch(url); return r.json(); });
   chain = run.catch(() => {});
   return run;
 }
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   const doFix = sp.get('confirm') === '1';
   const jobs = await prisma.dispatchJob.findMany({
     where: { office: officeName, status: 'ACTIVE', hasFAR: false },
-    select: { id: true, closedOut: true, customer: { select: { externalId: true, name: true } } },
+    select: { id: true, closedOut: true, customer: { select: { externalId: true, name: true } } }, orderBy: { customer: { externalId: "asc" } },
   });
   const affected: any[] = [];
   for (const job of jobs) {
