@@ -3,28 +3,24 @@ import { prisma } from '@/lib/prisma';
 export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   if (req.nextUrl.searchParams.get('token') !== 'critterstop2026') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  // is uncredited correlated with null groupId?
-  const groupIdByMonth = await prisma.$queryRawUnsafe<any[]>(`
-    SELECT TO_CHAR("appointmentDate",'YYYY-MM') m,
-           COUNT(*) total,
-           COUNT("groupId") has_groupid,
-           COUNT(*) - COUNT("groupId") null_groupid
-    FROM "csr_appointments" GROUP BY 1 ORDER BY 1`);
-  // of the UNCREDITED appts, how many have null groupId vs not?
-  const uncreditedGroupId = await prisma.$queryRawUnsafe<any[]>(`
-    SELECT COUNT(*) FILTER (WHERE ca."groupId" IS NULL) null_gid,
-           COUNT(*) FILTER (WHERE ca."groupId" IS NOT NULL) has_gid
-    FROM "csr_appointments" ca
+  // current totals (to compare across calls = is it growing?)
+  const leadCount = await prisma.csrLead.count();
+  const distinct = await prisma.$queryRawUnsafe<any[]>(`SELECT COUNT(DISTINCT "leadId") c FROM "csr_leads"`);
+  const apptTotal = await prisma.$queryRawUnsafe<any[]>(`SELECT COUNT(*) c FROM "csr_appointments"`);
+  const uncredited = await prisma.$queryRawUnsafe<any[]>(`
+    SELECT COUNT(*) c FROM "csr_appointments" ca
     LEFT JOIN (SELECT DISTINCT "leadId" FROM "csr_leads") cl ON cl."leadId" = ca.id
     WHERE cl."leadId" IS NULL`);
-  // status breakdown of uncredited
-  const uncreditedStatus = await prisma.$queryRawUnsafe<any[]>(`
-    SELECT ca.status, COUNT(*) c FROM "csr_appointments" ca
-    LEFT JOIN (SELECT DISTINCT "leadId" FROM "csr_leads") cl ON cl."leadId" = ca.id
-    WHERE cl."leadId" IS NULL GROUP BY 1 ORDER BY 2 DESC`);
+  // is there a backfill status / recent csr_lead createdAt (sign of active progress)?
+  const recentCreated = await prisma.$queryRawUnsafe<any[]>(`
+    SELECT TO_CHAR("createdAt",'YYYY-MM-DD HH24:MI') t, COUNT(*) c FROM "csr_leads"
+    WHERE "createdAt" > NOW() - INTERVAL '30 minutes' GROUP BY 1 ORDER BY 1 DESC LIMIT 10`);
   return NextResponse.json({
-    groupIdByMonth: groupIdByMonth.map((r: any) => ({ month: r.m, total: Number(r.total), hasGroupId: Number(r.has_groupid), nullGroupId: Number(r.null_groupid) })),
-    uncreditedByGroupId: { nullGroupId: Number(uncreditedGroupId[0]?.null_gid || 0), hasGroupId: Number(uncreditedGroupId[0]?.has_gid || 0) },
-    uncreditedByStatus: uncreditedStatus.map((r: any) => ({ status: r.status, count: Number(r.c) })),
+    now: new Date().toISOString(),
+    csrLeadRecords: leadCount,
+    distinctCreditedLeadIds: Number(distinct[0]?.c || 0),
+    totalAppointments: Number(apptTotal[0]?.c || 0),
+    uncreditedAppointments: Number(uncredited[0]?.c || 0),
+    csrLeadsCreatedLast30min: recentCreated.map((r: any) => ({ time: r.t, count: Number(r.c) })),
   });
 }
