@@ -10,9 +10,9 @@ const REDIRECT_URI = 'https://hub.critterstop.com/api/bouncie/oauth-callback-jef
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
 
-  // Jeff's separate analytics app credentials (set in env, or filled in once registered on the Developer Portal).
-  const clientId = process.env.BOUNCIE_JEFF_CLIENT_ID || '';
-  const clientSecret = process.env.BOUNCIE_JEFF_CLIENT_SECRET || '';
+  // Jeff's separate analytics app credentials.
+  const clientId = process.env.BOUNCIE_JEFF_CLIENT_ID || 'critter-stop-jeff';
+  const clientSecret = process.env.BOUNCIE_JEFF_CLIENT_SECRET || 'YFHw1JBKKIeZ2HBgbGLgZolm1G2otWNE2Sa7srBUVaNyMWHsKI';
 
   if (sp.get('start') === '1') {
     if (!clientId) return NextResponse.json({ error: 'BOUNCIE_JEFF_CLIENT_ID not set yet' }, { status: 400 });
