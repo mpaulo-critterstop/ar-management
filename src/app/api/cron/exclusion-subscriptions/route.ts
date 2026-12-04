@@ -18,7 +18,8 @@ const TIME_BUDGET_MS = 240_000;             // stop cleanly before the 300s func
 // Daily: find exclusions (553) completed in the lookback window, and for each, create the Annual Inspection (533)
 // subscription (and Trap Check 504 if trapping was in the proposal) — guarantee tier + PM come from the stored
 // SmarterLaunch estimate record (live SL fallback for older records).
-//   ?token=critterstop2026 &dry=1 (no writes) &days=N (lookback, max 30) &limit=N (max NEW subs per run, default 25)
+//   ?token=critterstop2026 &dry=1 (no FR writes) &days=N (lookback, max 30) &limit=N (max NEW subs per run, default 25)
+//   &slMax=N (max SmarterLaunch requests per run, default 10 — SL has a tight daily limit; lookups are cached)
 // Safety: idempotent via state + live FR checks; FR errors FAIL CLOSED (customer skipped, retried next run) so a
 // rate-limit can never cause a duplicate; never creates a sub without soldBy when the PM is known but unresolved.
 export async function GET(req: NextRequest) {
@@ -29,6 +30,11 @@ export async function GET(req: NextRequest) {
   const dry = sp.get('dry') === '1';
   const days = Math.min(parseInt(sp.get('days') || '2', 10) || 2, 30);
   const limit = Math.max(1, Math.min(parseInt(sp.get('limit') || '25', 10) || 25, 100));
+  // SmarterLaunch has a tight DAILY limit shared with the proposal estimator — cap SL REQUESTS per run
+  // (each uncached guarantee lookup costs up to 2). Results are cached on the estimate record forever.
+  const slMax = Math.max(0, Math.min(parseInt(sp.get('slMax') || '10', 10) || 0, 200));
+  let slCalls = 0, slDeferred = 0;
+  let slTripped: string | null = null; // first SL error stops all SL calls for the rest of the run
   const started = Date.now();
 
   const now = new Date();
@@ -40,7 +46,8 @@ export async function GET(req: NextRequest) {
   const state: Record<string, any> = stateRow ? JSON.parse(stateRow.value) : {};
   const estRows = await prisma.appSetting.findMany({ where: { key: { startsWith: 'excl_estimate:' } } });
   const estByFr: Record<string, any> = {};
-  for (const r of estRows) { try { const rec = JSON.parse(r.value); if (rec.frCustomerId) estByFr[String(rec.frCustomerId)] = rec; } catch {} }
+  const estKeyByFr: Record<string, string> = {};
+  for (const r of estRows) { try { const rec = JSON.parse(r.value); if (rec.frCustomerId) { estByFr[String(rec.frCustomerId)] = rec; estKeyByFr[String(rec.frCustomerId)] = r.key; } } catch {} }
   let overrides: Record<string, Record<string, string>> = {};
   try { const o = await prisma.appSetting.findUnique({ where: { key: PM_OVERRIDE_KEY } }); if (o?.value) overrides = JSON.parse(o.value); } catch {}
 
@@ -98,10 +105,39 @@ export async function GET(req: NextRequest) {
       try {
         let selected: string[] = est.estimate.selectedGroups?.filter((g: string) => /guarantee|warranty|lifetime/i.test(g)) || [];
         let pmName: string | null = est.pm || null;
-        // Fallback: older stored estimates predate guarantee capture — pull live from SL via the customer uuid.
-        if (!st.ai && selected.length === 0 && est.customerUuid) {
-          const live = await fetchGuaranteeFromSL(est.customerUuid);
-          if (live) { selected = live.guarantees; if (!pmName) pmName = live.pm; }
+        // Fallback: older stored estimates predate guarantee capture. Use the CACHED SL lookup if we've done it
+        // before; otherwise fetch live from SL — budgeted, circuit-broken, and cached so it's a one-time cost.
+        if (!st.ai && selected.length === 0) {
+          if (est.slCheckedAt) {
+            selected = est.slGuarantees || [];
+            if (!pmName) pmName = est.slPm || null;
+          } else if (est.customerUuid) {
+            if (slTripped || slCalls + 2 > slMax) {
+              slDeferred++;
+              actions.push({ office, customerId, exclusionDate, skipped: slTripped
+                ? `SmarterLaunch unavailable (${slTripped}) — will retry next run`
+                : `SmarterLaunch budget for this run used (slMax=${slMax}) — will retry next run` });
+              continue;
+            }
+            let live: { guarantees: string[]; pm: string | null } | null;
+            try {
+              live = await fetchGuaranteeFromSL(est.customerUuid, () => { slCalls++; });
+            } catch (e: any) {
+              slTripped = String(e?.message || e).slice(0, 120);
+              slDeferred++;
+              actions.push({ office, customerId, exclusionDate, skipped: `SmarterLaunch lookup failed (${slTripped}) — will retry next run` });
+              continue;
+            }
+            // Cache permanently on the estimate record (also in dry runs — it's a read cache, not an FR write)
+            // so this customer never costs SL calls again.
+            est.slGuarantees = live?.guarantees || [];
+            est.slPm = live?.pm || null;
+            est.slCheckedAt = new Date().toISOString();
+            const k = estKeyByFr[customerId];
+            if (k) await prisma.appSetting.update({ where: { key: k }, data: { value: JSON.stringify(est) } });
+            selected = est.slGuarantees;
+            if (!pmName) pmName = est.slPm;
+          }
         }
         const resolved = resolveGuarantee(selected);
 
@@ -176,6 +212,7 @@ export async function GET(req: NextRequest) {
     dry, window: `${from} to ${to}`, limit,
     createdAI, createdTrap, wouldCreateAI: wouldAI, wouldCreateTrap: wouldTrap, errors,
     unresolvedPms: [...unresolvedPms], stoppedEarly,
+    smarterLaunch: { calls: slCalls, max: slMax, deferredCustomers: slDeferred, stoppedOnError: slTripped },
     rawApptsFromFR: rawCount, passedWindowFilter: windowCount, completedExclusions: actions.length,
     seconds: Math.round((Date.now() - started) / 1000),
     actions,
