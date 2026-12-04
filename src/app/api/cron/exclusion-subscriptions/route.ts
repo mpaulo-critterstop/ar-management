@@ -48,8 +48,12 @@ export async function GET(req: NextRequest) {
   const estByFr: Record<string, any> = {};
   const estKeyByFr: Record<string, string> = {};
   for (const r of estRows) { try { const rec = JSON.parse(r.value); if (rec.frCustomerId) { estByFr[String(rec.frCustomerId)] = rec; estKeyByFr[String(rec.frCustomerId)] = r.key; } } catch {} }
-  let overrides: Record<string, Record<string, string>> = {};
-  try { const o = await prisma.appSetting.findUnique({ where: { key: PM_OVERRIDE_KEY } }); if (o?.value) overrides = JSON.parse(o.value); } catch {}
+  // Built-in PM -> FR employee overrides for names SmarterLaunch and FR spell differently; the
+  // app_setting map (if any) is merged on top and wins.
+  let overrides: Record<string, Record<string, string>> = {
+    'Ging-Han Bien': { DFW: '10818' }, // FR has him as "Han Bien"
+  };
+  try { const o = await prisma.appSetting.findUnique({ where: { key: PM_OVERRIDE_KEY } }); if (o?.value) overrides = { ...overrides, ...JSON.parse(o.value) }; } catch {}
 
   const actions: any[] = [];
   const seen = new Set<string>();
