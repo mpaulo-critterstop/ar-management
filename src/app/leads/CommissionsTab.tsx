@@ -43,6 +43,9 @@ export function CommissionsTab() {
   const [loading, setLoading] = useState(true);
   const [editCell, setEditCell] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
+  const [actionMonth, setActionMonth] = useState(now.getUTCMonth() + 1);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -92,7 +95,38 @@ export function CommissionsTab() {
     load();
   }
 
+  // ── Audit actions (per month, all PMs) ──
+  async function runPestRecompute() {
+    setBusy('recompute'); setMsg(null);
+    try {
+      const res = await fetch('/api/leads/commissions/recompute-pest', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year, month: actionMonth }),
+      });
+      const j = await res.json();
+      setMsg(res.ok ? `Recomputed ${MONTHS[actionMonth - 1]} ${year} pest commissions.` : `Recompute failed: ${j.error || res.status}`);
+    } catch (e: any) { setMsg('Recompute error: ' + String(e)); }
+    setBusy(null); load();
+  }
+
+  async function setFinalized(finalize: boolean) {
+    const label = `${MONTHS[actionMonth - 1]} ${year}`;
+    if (!window.confirm(`${finalize ? 'Finalize (lock)' : 'Unlock (reopen)'} ${label} for all PMs?`)) return;
+    setBusy(finalize ? 'finalize' : 'unlock'); setMsg(null);
+    try {
+      const res = await fetch('/api/leads/commissions/finalize', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year, month: actionMonth, ...(finalize ? {} : { action: 'unfinalize' }) }),
+      });
+      const j = await res.json();
+      setMsg(res.ok ? `${finalize ? 'Finalized' : 'Unlocked'} ${label}.` : `Failed: ${j.error || res.status}`);
+    } catch (e: any) { setMsg('Error: ' + String(e)); }
+    setBusy(null); load();
+  }
+
   const rows = data?.rows || [];
+  // Is the selected audit month finalized? (any PM row finalized for that month)
+  const selFinalized = rows.some((pm: any) => { const r = pm.months?.[actionMonth - 1]; return r && !r.empty && r.finalized; });
 
   return (
     <div>
@@ -104,6 +138,34 @@ export function CommissionsTab() {
         <span style={{ fontSize: 12, color: '#908E85' }}>
           Months through June 2026 are finalized historical figures; July 2026 onward is live.
         </span>
+      </div>
+
+      {/* Audit controls — recompute pest commissions, then finalize/unlock a month manually. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, color: '#908E85' }}>Audit month:</span>
+        <select value={actionMonth} onChange={e => setActionMonth(Number(e.target.value))}
+          style={{ fontSize: 13, padding: '6px 10px', borderRadius: 8, border: '1px solid #35353C', background: '#26262C', color: '#F0EEE8', cursor: 'pointer' }}>
+          {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m} {year}</option>)}
+        </select>
+        <button onClick={runPestRecompute} disabled={!!busy}
+          style={{ fontSize: 12.5, fontWeight: 600, padding: '7px 13px', borderRadius: 8, border: '1px solid #3a6ea5', background: '#15263a', color: '#5B9BE0', cursor: busy ? 'wait' : 'pointer' }}>
+          {busy === 'recompute' ? 'Recomputing…' : 'Recompute pest'}
+        </button>
+        {selFinalized ? (
+          <button onClick={() => setFinalized(false)} disabled={!!busy}
+            style={{ fontSize: 12.5, fontWeight: 600, padding: '7px 13px', borderRadius: 8, border: '1px solid #8a6d3b', background: '#2e2616', color: '#d8b166', cursor: busy ? 'wait' : 'pointer' }}>
+            {busy === 'unlock' ? 'Unlocking…' : '🔓 Unlock month'}
+          </button>
+        ) : (
+          <button onClick={() => setFinalized(true)} disabled={!!busy}
+            style={{ fontSize: 12.5, fontWeight: 600, padding: '7px 13px', borderRadius: 8, border: '1px solid #2e5a4c', background: '#143229', color: '#43B892', cursor: busy ? 'wait' : 'pointer' }}>
+            {busy === 'finalize' ? 'Finalizing…' : '🔒 Finalize month'}
+          </button>
+        )}
+        <span style={{ fontSize: 11.5, fontWeight: 600, color: selFinalized ? '#43B892' : '#C98A3B' }}>
+          {selFinalized ? 'Finalized (locked)' : 'Open (not finalized)'}
+        </span>
+        {msg && <span style={{ fontSize: 11.5, color: '#C9C7BF' }}>· {msg}</span>}
       </div>
 
       {loading ? (
