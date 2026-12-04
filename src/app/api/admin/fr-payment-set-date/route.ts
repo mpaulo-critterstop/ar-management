@@ -33,13 +33,16 @@ export async function GET(req: NextRequest) {
   if (!session && !tokenOk) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const staxTxn = (sp.get('staxTxn') || '').trim();
+  const invoice = (sp.get('invoice') || '').trim(); // alternative lookup: FR invoice the payment was linked to
   const date = (sp.get('date') || '').trim(); // YYYY-MM-DD target (charge date)
   const apply = sp.get('apply') === '1';
   const only = sp.get('param'); // optional: test a single param name
-  if (!staxTxn || !date) return NextResponse.json({ error: 'staxTxn and date (YYYY-MM-DD) are required' }, { status: 400 });
+  if ((!staxTxn && !invoice) || !date) return NextResponse.json({ error: 'staxTxn (or invoice) and date (YYYY-MM-DD) are required' }, { status: 400 });
 
-  const row = await prisma.staxPayment.findUnique({ where: { staxTransactionId: staxTxn } });
-  if (!row) return NextResponse.json({ error: `no ledger row for staxTxn ${staxTxn}` }, { status: 404 });
+  const row = staxTxn
+    ? await prisma.staxPayment.findUnique({ where: { staxTransactionId: staxTxn } })
+    : await prisma.staxPayment.findFirst({ where: { frInvoiceNumber: invoice, frPaymentId: { not: null } }, orderBy: { id: 'desc' } });
+  if (!row) return NextResponse.json({ error: `no written ledger row for ${staxTxn ? 'staxTxn ' + staxTxn : 'invoice ' + invoice}` }, { status: 404 });
   if (!row.frPaymentId || !row.office || !FR_OFFICES[row.office]) {
     return NextResponse.json({ error: 'ledger row has no frPaymentId/office — not written to FR yet', row: { status: row.status, office: row.office, frPaymentId: row.frPaymentId } }, { status: 409 });
   }
