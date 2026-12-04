@@ -57,33 +57,50 @@ function officeCfg(office: string) {
   return { auth: `authenticationKey=${c.key}&authenticationToken=${c.token}`, officeId: c.officeId };
 }
 
+// Throttled FR fetch: FR's read limit is ~60/min; a rate-limited call comes back as an error, which used to be
+// misread as "customer has no 533" (→ duplicate) or "PM not found" (→ no soldBy). Space calls ~1.1s apart.
+let lastFrCall = 0;
+const FR_MIN_GAP_MS = 1100;
+export async function frFetch(url: string, init?: RequestInit): Promise<Response> {
+  const wait = lastFrCall + FR_MIN_GAP_MS - Date.now();
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastFrCall = Date.now();
+  return fetch(url, init);
+}
+const frJson = (url: string, init?: RequestInit) =>
+  frFetch(url, init).then(r => (r.ok ? r.json() : null)).catch(() => null);
+
+// FAILS CLOSED: if FR errors (rate limit, outage) we THROW rather than return false — returning false on an
+// error would make the caller believe the customer has no such sub and create a duplicate.
 export async function customerHasService(office: string, customerId: string, serviceId: string): Promise<boolean> {
   const { auth } = officeCfg(office);
-  const ss = await fetch(`${FR_BASE}/subscription/search?${auth}&customerIDs=${customerId}`).then(r => r.json()).catch(() => null);
-  const ids = ss?.subscriptionIDs || [];
+  const ss = await frJson(`${FR_BASE}/subscription/search?${auth}&customerIDs=${customerId}`);
+  if (!ss || ss.success === false) throw new Error(`FR subscription/search failed for customer ${customerId}: ${ss?.errorMessage || 'no response'}`);
+  const ids: any[] = ss.subscriptionIDs || [];
   if (!ids.length) return false;
-  const g = await fetch(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`).then(r => r.json()).catch(() => null);
-  return (g?.subscriptions || []).some((s: any) => String(s.serviceID) === serviceId && String(s.active) === '1');
+  const g = await frJson(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`);
+  if (!g || g.success === false || !Array.isArray(g.subscriptions)) throw new Error(`FR subscription/get failed for customer ${customerId}: ${g?.errorMessage || 'no response'}`);
+  return g.subscriptions.some((s: any) => String(s.serviceID) === serviceId && String(s.active) === '1');
 }
 
 // Create the Annual Inspection (533) sub: CREATE then UPDATE (nextService forced to today on create).
 export async function createAnnualInspection(office: string, p: {
   customerId: string; exclusionDate: string; term: { months: number; noExpiration: boolean }; soldBy?: string | null;
-}): Promise<{ ok: boolean; subscriptionID: string | null; detail?: any }> {
+}): Promise<{ ok: boolean; subscriptionID: string | null; updated?: boolean; detail?: any }> {
   const { auth } = officeCfg(office);
   const { nextService, expirationDate } = computeDates(p.exclusionDate, p.term);
   const create: Record<string, string> = {
     customerID: p.customerId, serviceID: ANNUAL_INSPECTION_SERVICE, frequency: '360', followupService: '360',
     initialCharge: '149.00', recurringCharge: '149.00', agreementLength: String(p.term.months),
   };
-  const cr = await fetch(`${FR_BASE}/subscription/create?${auth}&${new URLSearchParams(create)}`, { method: 'POST' }).then(r => r.json()).catch(() => null);
+  const cr = await frFetch(`${FR_BASE}/subscription/create?${auth}&${new URLSearchParams(create)}`, { method: 'POST' }).then(r => r.json()).catch(() => null);
   if (!cr?.success) return { ok: false, subscriptionID: null, detail: cr };
   // find the newest 533 for this customer
-  const ss = await fetch(`${FR_BASE}/subscription/search?${auth}&customerIDs=${p.customerId}`).then(r => r.json()).catch(() => null);
+  const ss = await frFetch(`${FR_BASE}/subscription/search?${auth}&customerIDs=${p.customerId}`).then(r => r.json()).catch(() => null);
   const ids = ss?.subscriptionIDs || [];
   let newId: string | null = null;
   if (ids.length) {
-    const g = await fetch(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`).then(r => r.json()).catch(() => null);
+    const g = await frFetch(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`).then(r => r.json()).catch(() => null);
     const s533 = (g?.subscriptions || []).filter((s: any) => String(s.serviceID) === ANNUAL_INSPECTION_SERVICE).sort((a: any, b: any) => String(b.dateAdded).localeCompare(String(a.dateAdded)));
     newId = s533[0]?.subscriptionID || null;
   }
@@ -91,40 +108,71 @@ export async function createAnnualInspection(office: string, p: {
   const upd: Record<string, string> = { subscriptionID: newId, nextService, customDate: nextService, duration: '-1' };
   if (expirationDate) upd.expirationDate = expirationDate;
   if (p.soldBy) upd.soldBy = p.soldBy;
-  await fetch(`${FR_BASE}/subscription/update?${auth}&${new URLSearchParams(upd)}`, { method: 'POST' }).catch(() => {});
-  return { ok: true, subscriptionID: newId };
+  // The update carries the real nextService, expiration and soldBy (create forces nextService=today) — verify it.
+  const ur = await frJson(`${FR_BASE}/subscription/update?${auth}&${new URLSearchParams(upd)}`, { method: 'POST' });
+  const updated = !!ur && ur.success !== false;
+  return { ok: true, subscriptionID: newId, updated, detail: updated ? undefined : (ur || 'update: no response') };
 }
 
 // Create a Trap Check (504): 5-day frequency.
-export async function createTrapCheck(office: string, p: { customerId: string; soldBy?: string | null }): Promise<{ ok: boolean; subscriptionID: string | null; detail?: any }> {
+export async function createTrapCheck(office: string, p: { customerId: string; soldBy?: string | null }): Promise<{ ok: boolean; subscriptionID: string | null; updated?: boolean; detail?: any }> {
   const { auth } = officeCfg(office);
   const create: Record<string, string> = {
     customerID: p.customerId, serviceID: TRAP_CHECK_SERVICE, frequency: '5', followupService: '5',
     initialCharge: '0.00', recurringCharge: '0.00', agreementLength: '12',
   };
-  const cr = await fetch(`${FR_BASE}/subscription/create?${auth}&${new URLSearchParams(create)}`, { method: 'POST' }).then(r => r.json()).catch(() => null);
+  const cr = await frFetch(`${FR_BASE}/subscription/create?${auth}&${new URLSearchParams(create)}`, { method: 'POST' }).then(r => r.json()).catch(() => null);
   if (!cr?.success) return { ok: false, subscriptionID: null, detail: cr };
-  const ss = await fetch(`${FR_BASE}/subscription/search?${auth}&customerIDs=${p.customerId}`).then(r => r.json()).catch(() => null);
+  const ss = await frFetch(`${FR_BASE}/subscription/search?${auth}&customerIDs=${p.customerId}`).then(r => r.json()).catch(() => null);
   const ids = ss?.subscriptionIDs || [];
   let newId: string | null = null;
   if (ids.length) {
-    const g = await fetch(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`).then(r => r.json()).catch(() => null);
+    const g = await frFetch(`${FR_BASE}/subscription/get?${auth}&subscriptionIDs=${ids.join(',')}${ids.length === 1 ? ',' + ids[0] : ''}`).then(r => r.json()).catch(() => null);
     const s504 = (g?.subscriptions || []).filter((s: any) => String(s.serviceID) === TRAP_CHECK_SERVICE).sort((a: any, b: any) => String(b.dateAdded).localeCompare(String(a.dateAdded)));
     newId = s504[0]?.subscriptionID || null;
   }
-  if (newId && p.soldBy) await fetch(`${FR_BASE}/subscription/update?${auth}&subscriptionID=${newId}&soldBy=${p.soldBy}&duration=-1`, { method: 'POST' }).catch(() => {});
-  return { ok: true, subscriptionID: newId };
+  let updated = true, detail: any;
+  if (newId && p.soldBy) {
+    const ur = await frJson(`${FR_BASE}/subscription/update?${auth}&subscriptionID=${newId}&soldBy=${p.soldBy}&duration=-1`, { method: 'POST' });
+    updated = !!ur && ur.success !== false;
+    if (!updated) detail = ur || 'update: no response';
+  }
+  return { ok: true, subscriptionID: newId, updated, detail };
 }
 
 // Resolve a PM full name to their FR employee ID within an office (for soldBy). Returns null if not found.
-export async function pmNameToFrId(office: string, fullName: string): Promise<string | null> {
+// Cached per warm instance. Distinguishes "FR errored" (THROWS → caller retries next run) from "not found"
+// (returns null). Overrides map ({ "PM Name": { "DFW": "10123" } }, app_setting excl_pm_fr_ids) wins first.
+const pmCache = new Map<string, string | null>();
+export async function pmNameToFrId(office: string, fullName: string, overrides?: Record<string, Record<string, string>>): Promise<string | null> {
   if (!fullName) return null;
+  const name = fullName.trim();
+  const ov = overrides?.[name]?.[office];
+  if (ov) return String(ov);
+  const key = `${office}|${name.toLowerCase()}`;
+  if (pmCache.has(key)) return pmCache.get(key)!;
   const { auth, officeId } = officeCfg(office);
-  const parts = fullName.trim().split(/\s+/);
+  const parts = name.split(/\s+/);
   const fn = parts[0] || '', ln = parts.slice(1).join(' ') || '';
-  const s = await fetch(`${FR_BASE}/employee/search?${auth}&officeIDs=${officeId}&fname=${encodeURIComponent(fn)}&lname=${encodeURIComponent(ln)}`).then(r => r.json()).catch(() => null);
-  const ids = s?.employeeIDs || [];
-  return ids.length ? String(ids[0]) : null;
+  const s = await frJson(`${FR_BASE}/employee/search?${auth}&officeIDs=${officeId}&fname=${encodeURIComponent(fn)}&lname=${encodeURIComponent(ln)}`);
+  if (!s || s.success === false) throw new Error(`FR employee/search failed for "${name}": ${s?.errorMessage || 'no response'}`);
+  let found: string | null = (s.employeeIDs || []).length ? String(s.employeeIDs[0]) : null;
+  // Fallback: exact fname/lname missed (e.g. "Ging-Han" stored as "GingHan"/"Ging Han") → search by last name,
+  // then match the first name with punctuation/spaces stripped.
+  if (!found && ln) {
+    const s2 = await frJson(`${FR_BASE}/employee/search?${auth}&officeIDs=${officeId}&lname=${encodeURIComponent(ln)}`);
+    if (!s2 || s2.success === false) throw new Error(`FR employee/search (lname) failed for "${name}": ${s2?.errorMessage || 'no response'}`);
+    const ids2: any[] = s2.employeeIDs || [];
+    if (ids2.length) {
+      const g = await frJson(`${FR_BASE}/employee/get?${auth}&employeeIDs=${ids2.join(',')}${ids2.length === 1 ? ',' + ids2[0] : ''}`);
+      if (!g || g.success === false) throw new Error(`FR employee/get failed for "${name}": ${g?.errorMessage || 'no response'}`);
+      const norm = (x: any) => String(x || '').toLowerCase().replace(/[^a-z]/g, '');
+      const m = (g.employees || []).find((e: any) => norm(e.fname) === norm(fn));
+      if (m) found = String(m.employeeID);
+    }
+  }
+  pmCache.set(key, found);
+  return found;
 }
 
 // Live-fetch the selected guarantee group names + PM from SmarterLaunch for a customer_uuid.
