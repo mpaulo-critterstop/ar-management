@@ -16,56 +16,26 @@ async function authorize(token: string | null): Promise<boolean> {
   return !!session && ['Admin', 'Manager'].includes(role);
 }
 
-// GET: AUTO-FINALIZE IS DISABLED. Finalizing a month is now a manual action (the Finalize button, or an
-// explicit POST with {year, month}). Any scheduler still hitting this route becomes a harmless no-op, so
-// a month is never frozen automatically before the audit. (Previously this auto-finalized the just-ended
-// month on the 1st, which could freeze a stale compute — see the Nov 2026 pest-commission gap.)
-export async function GET() {
-  return NextResponse.json({
-    ok: true, noop: true,
-    note: 'Auto-finalize is disabled. Finalize a month manually: POST {year, month} (the Finalize button). To reopen: POST {year, month, action:"unfinalize"}.',
-  });
-}
-
-// POST — manual finalize or un-finalize for ONE explicit month (no auto-default month).
-//   Finalize:    POST {year, month}                    (or ?year=&month=)
-//   Un-finalize: POST {year, month, action:"unfinalize"}  (or &action=unfinalize)
-export async function POST(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const authHeader = req.headers.get('authorization') || '';
-  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-  const token = searchParams.get('token') || req.headers.get('x-cron-secret') || bearer;
-  if (!(await authorize(token))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-  const body = await req.json().catch(() => ({} as any));
-  const year = Number(body.year ?? searchParams.get('year'));
-  const month = Number(body.month ?? searchParams.get('month'));
-  const action = (body.action ?? searchParams.get('action') ?? 'finalize') as string;
-
-  if (!year || !month || month < 1 || month > 12) {
-    return NextResponse.json({ error: 'Explicit year and month (1-12) are required — this endpoint no longer defaults to a month.' }, { status: 400 });
-  }
+// Shared logic for finalize / un-finalize of ONE explicit month.
+async function performAction(year: number, month: number, action: string) {
   const start = monthStart(year, month);
   const monthKey = `${year}-${pad(month)}`;
 
-  // ── Un-finalize: reopen the month so the pest compute can refresh it and the numbers go live again.
   if (action === 'unfinalize') {
     const res = await prisma.commissionMonth.updateMany({
       where: { month: start, finalized: true },
       data: { finalized: false, finalizedAt: null },
     });
-    return NextResponse.json({
+    return {
       success: true, action: 'unfinalized', month: monthKey, rowsReopened: res.count,
       note: 'Month reopened. Pest commissions refresh on the next compute run (or the Recompute button); re-finalize when the audit is done.',
-    });
+    };
   }
 
-  // ── Finalize: freeze the month's as-paid revenue + lock it. (Does not recompute pest — run Recompute
-  //    first if you want the latest pest numbers captured.)
+  // Finalize: freeze as-paid revenue + lock. (Does NOT recompute pest — run Recompute first to capture latest.)
   const end = monthEnd(year, month);
   const plans = await prisma.commissionPlan.findMany({ where: { active: true }, select: { pmName: true } });
   const pmNames = [...new Set(plans.map(p => p.pmName))];
-
   const results = [];
   for (const pmName of pmNames) {
     const rev = await pmRevenueForMonth(pmName, start, end);
@@ -76,6 +46,43 @@ export async function POST(req: NextRequest) {
     });
     results.push({ pmName, asPaidTotalRevenue: rec.asPaidTotalRevenue });
   }
+  return { success: true, action: 'finalized', finalizedMonth: monthKey, count: results.length, results };
+}
 
-  return NextResponse.json({ success: true, action: 'finalized', finalizedMonth: monthKey, count: results.length, results });
+// GET: the bare scheduled call (no params) is a NO-OP — auto-finalize is disabled so a month is never
+// frozen automatically before the audit. A manual URL WITH token + explicit year/month still works (so a
+// month can be finalized/reopened from a pasted link as well as the buttons).
+export async function GET(req: NextRequest) {
+  const sp = req.nextUrl.searchParams;
+  const year = Number(sp.get('year'));
+  const month = Number(sp.get('month'));
+  const action = sp.get('action') || 'finalize';
+  // Bare/parameterless call (the old cron) → no-op.
+  if (!sp.get('year') || !sp.get('month')) {
+    return NextResponse.json({
+      ok: true, noop: true,
+      note: 'Auto-finalize is disabled. Finalize manually: add ?token=…&year=&month= (&action=unfinalize to reopen), or use the buttons.',
+    });
+  }
+  if (!(await authorize(sp.get('token')))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!year || !month || month < 1 || month > 12) return NextResponse.json({ error: 'year and month (1-12) required' }, { status: 400 });
+  return NextResponse.json(await performAction(year, month, action));
+}
+
+// POST — used by the Finalize / Unlock buttons. {year, month, action?:'unfinalize'}.
+export async function POST(req: NextRequest) {
+  const sp = req.nextUrl.searchParams;
+  const authHeader = req.headers.get('authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  const token = sp.get('token') || req.headers.get('x-cron-secret') || bearer;
+  if (!(await authorize(token))) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await req.json().catch(() => ({} as any));
+  const year = Number(body.year ?? sp.get('year'));
+  const month = Number(body.month ?? sp.get('month'));
+  const action = (body.action ?? sp.get('action') ?? 'finalize') as string;
+  if (!year || !month || month < 1 || month > 12) {
+    return NextResponse.json({ error: 'Explicit year and month (1-12) are required — no auto-default month.' }, { status: 400 });
+  }
+  return NextResponse.json(await performAction(year, month, action));
 }
