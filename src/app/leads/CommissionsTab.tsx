@@ -43,7 +43,9 @@ export function CommissionsTab() {
   const [loading, setLoading] = useState(true);
   const [editCell, setEditCell] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
-  const [actionMonth, setActionMonth] = useState(now.getUTCMonth() + 1);
+  // Default to the PREVIOUS month (the one normally being audited) — getUTCMonth() is 0-based, so it
+  // already equals last month in 1-based terms (Dec→11=Nov); January falls back to December.
+  const [actionMonth, setActionMonth] = useState(now.getUTCMonth() === 0 ? 12 : now.getUTCMonth());
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
