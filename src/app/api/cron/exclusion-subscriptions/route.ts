@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { waitUntil } from '@vercel/functions';
 import { prisma } from '@/lib/prisma';
 import { FR_OFFICES } from '@/lib/helcimBridge';
 import {
@@ -13,7 +14,8 @@ const FR_BASE = 'https://critterstoppest.fieldroutes.com/api';
 const EXCL_SERVICE = '553';
 const STATE_KEY = 'excl_sub_created_state'; // JSON map: `${customerId}` -> { ai: subId|'existing', trap: subId|'existing', at }
 const PM_OVERRIDE_KEY = 'excl_pm_fr_ids';   // JSON: { "PM Name": { "DFW": "<FR employeeID>" } } for names FR can't match
-const TIME_BUDGET_MS = 240_000;             // stop cleanly before the 300s function cap; the rest is picked up next run
+const LAST_RUN_KEY = 'excl_sub_last_run';  // compact summary of the last non-dry run (for background/cron runs)
+const TIME_BUDGET_MS = 240_000;            // stop cleanly before the 300s function cap; the rest is picked up next run
 
 // Daily: find exclusions (553) completed in the lookback window, and for each, create the Annual Inspection (533)
 // subscription (and Trap Check 504 if trapping was in the proposal) — guarantee tier + PM come from the stored
@@ -22,11 +24,30 @@ const TIME_BUDGET_MS = 240_000;             // stop cleanly before the 300s func
 //   &slMax=N (max SmarterLaunch requests per run, default 10 — SL has a tight daily limit; lookups are cached)
 // Safety: idempotent via state + live FR checks; FR errors FAIL CLOSED (customer skipped, retried next run) so a
 // rate-limit can never cause a duplicate; never creates a sub without soldBy when the PM is known but unresolved.
+//   &bg=1 (respond immediately and run in the background — cron-job.org's request timeout is shorter than a run;
+//          the summary is saved, view it with &lastRun=1)
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const bearer = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   const authed = sp.get('token') === 'critterstop2026' || (!!process.env.CRON_SECRET && bearer === process.env.CRON_SECRET);
   if (!authed) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  if (sp.get('lastRun') === '1') {
+    const r = await prisma.appSetting.findUnique({ where: { key: LAST_RUN_KEY } });
+    return NextResponse.json(r ? JSON.parse(r.value) : { note: 'no run recorded yet' });
+  }
+  if (sp.get('bg') === '1') {
+    waitUntil(run(sp).catch(async (e: any) => {
+      console.error('[exclusion-subscriptions] background run failed:', e);
+      const v = JSON.stringify({ at: new Date().toISOString(), failed: String(e?.message || e).slice(0, 500) });
+      await prisma.appSetting.upsert({ where: { key: LAST_RUN_KEY }, create: { key: LAST_RUN_KEY, value: v }, update: { value: v } }).catch(() => {});
+    }));
+    return NextResponse.json({ accepted: true, running: 'background', check: 'same URL with &lastRun=1 (instead of &bg=1) shows the result' }, { status: 202 });
+  }
+  return NextResponse.json(await run(sp));
+}
+
+async function run(sp: URLSearchParams) {
   const dry = sp.get('dry') === '1';
   const days = Math.min(parseInt(sp.get('days') || '2', 10) || 2, 30);
   const limit = Math.max(1, Math.min(parseInt(sp.get('limit') || '25', 10) || 25, 100));
@@ -212,13 +233,21 @@ export async function GET(req: NextRequest) {
 
   if (!dry) await prisma.appSetting.upsert({ where: { key: STATE_KEY }, create: { key: STATE_KEY, value: JSON.stringify(state) }, update: { value: JSON.stringify(state) } });
 
-  return NextResponse.json({
+  const summary = {
+    at: new Date().toISOString(),
     dry, window: `${from} to ${to}`, limit,
     createdAI, createdTrap, wouldCreateAI: wouldAI, wouldCreateTrap: wouldTrap, errors,
     unresolvedPms: [...unresolvedPms], stoppedEarly,
     smarterLaunch: { calls: slCalls, max: slMax, deferredCustomers: slDeferred, stoppedOnError: slTripped },
     rawApptsFromFR: rawCount, passedWindowFilter: windowCount, completedExclusions: actions.length,
     seconds: Math.round((Date.now() - started) / 1000),
-    actions,
-  });
+  };
+  // Keep a compact record of the last real run — in background mode nobody sees the response body.
+  if (!dry) {
+    const notable = actions.filter((a: any) =>
+      a.error || /CREATED|FAILED|not found in FR/.test(`${a.annualInspection?.status || ''} ${a.trapCheck?.status || ''}`));
+    const v = JSON.stringify({ ...summary, notable });
+    await prisma.appSetting.upsert({ where: { key: LAST_RUN_KEY }, create: { key: LAST_RUN_KEY, value: v }, update: { value: v } }).catch(() => {});
+  }
+  return { ...summary, actions };
 }
