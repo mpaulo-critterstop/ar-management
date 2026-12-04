@@ -291,23 +291,12 @@ export async function processStaxTransaction(txn: any, source: 'webhook' | 'poll
   // reference goes in notes, plus the real card last-four + type for a complete record.
   // Apply the payment to the SPECIFIC invoice it was for (ticketID) — otherwise FR applies it to the oldest
   // open invoice (which misapplied a 276345 payment to 276344). frInvoice is the FR ticket id from meta.
-  // BACKDATE to the ACTUAL Stax charge date (Central/local business date), not the write date. Onsite payments
-  // are often linked to their invoice a day or more after the charge (invoice not yet available at swipe), and
-  // recoveries/retries can write even later — without a date, FR stamps the payment with the WRITE day, which
-  // then disagrees with Stax and breaks reconciliation. Same-day payments are unaffected (date == today anyway).
-  let paymentDate = '';
-  try {
-    const src = txn?.created_at || txn?.created || null;
-    if (src) {
-      const d = new Date(src);
-      if (!isNaN(d.getTime())) {
-        // en-CA formats as YYYY-MM-DD; America/Chicago gives the local business date of the charge.
-        paymentDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-      }
-    }
-  } catch { /* leave blank → FR defaults to today */ }
+  // NOTE: FR's payment/create has NO date parameter (params: doCharge, paymentMethod, customerID, amount,
+  // employeeID, notes, ticketID, subscriptionID), and FR exposes no payment/update — so a recorded payment
+  // ALWAYS takes the creation date and the API cannot backdate or change it. Onsite payments linked a day+
+  // after the charge therefore carry the LINK date in FR; if the true charge date matters it must be edited
+  // in the FR UI. The real charge date is preserved in `notes` (the Stax ref) for reconciliation regardless.
   let qs = `doCharge=0&customerID=${inv.customerID}&amount=${amount.toFixed(2)}&paymentMethod=${method}&notes=${encodeURIComponent(ref)}`;
-  if (paymentDate) qs += `&date=${paymentDate}`;
   if (frInvoice) qs += `&ticketID=${encodeURIComponent(String(frInvoice))}`;
   if (lastFour) qs += `&lastFour=${encodeURIComponent(String(lastFour).slice(-4))}`;
   if (cardType) qs += `&cardType=${encodeURIComponent(cardType)}`;
