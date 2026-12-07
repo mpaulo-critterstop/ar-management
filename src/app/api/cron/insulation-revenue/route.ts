@@ -38,20 +38,26 @@ function fr(url: string): Promise<any> {
     // Retry on rate-limit / transient errors. FR throttles at 60 reads/min; under concurrent load (e.g. the
     // backfill) a throttled call used to return a partial/error body silently -> inconsistent job counts
     // (same week computing 14 jobs one run, 4 the next). Retry with backoff until we get real data.
+    let lastErr = 'no response';
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const r = await fetch(url);
-        if (r.status === 429) { await new Promise(x => setTimeout(x, 8000 * (attempt + 1))); continue; }
+        if (r.status === 429) { lastErr = 'HTTP 429 (rate limited)'; await new Promise(x => setTimeout(x, 8000 * (attempt + 1))); continue; }
         const j = await r.json();
-        // FR signals throttle/limit inside a 200 body too — retry if it looks rate-limited.
-        const msg = String(j?.errorMessage || '').toLowerCase();
-        if (msg.includes('limit') || msg.includes('too many') || msg.includes('throttle')) {
-          await new Promise(x => setTimeout(x, 8000 * (attempt + 1))); continue;
+        // ANY FR error body (success:false) is a failure, not "no data". Rate-limit messages back off longer.
+        // (Search/get with nothing to find return success:true + an empty list, so this never trips on real zeros.)
+        if (j?.success === false) {
+          lastErr = String(j?.errorMessage || j?.message || 'success:false');
+          const limited = /limit|too many|throttle/i.test(lastErr);
+          await new Promise(x => setTimeout(x, (limited ? 8000 : 3000) * (attempt + 1))); continue;
         }
+        if (!r.ok) { lastErr = `HTTP ${r.status}`; await new Promise(x => setTimeout(x, 3000 * (attempt + 1))); continue; }
         return j;
-      } catch { await new Promise(x => setTimeout(x, 2000 * (attempt + 1))); }
+      } catch (e) { lastErr = String(e).slice(0, 200); await new Promise(x => setTimeout(x, 2000 * (attempt + 1))); }
     }
-    return {}; // all retries exhausted — return empty rather than crash (caller handles)
+    // FAIL LOUDLY. This used to return {} — the report read that as "no appointments" and CACHED 0 jobs, which is
+    // why scheduled runs (week+month computing concurrently, ~86 FR calls/min vs FR's 60/min cap) left zero weeks.
+    throw new Error(`FR call failed after retries: ${lastErr} [${url.split('?')[0].replace(BASE_URL, '')}]`);
   });
   chain = run.catch(() => ({}));
   return run;
@@ -187,18 +193,29 @@ export async function GET(req: NextRequest) {
     waitUntil((async () => {
       const setStatus = (m: string) => prisma.appSetting.upsert({ where: { key: 'insulation_revenue_status' }, create: { key: 'insulation_revenue_status', value: m }, update: { value: m } }).catch(() => {});
       try {
+        const ok: string[] = [], failed: string[] = [];
         for (const t of targets) {
           for (const office of refreshOffices) {
             await setStatus(`running: ${office} ${period} ${t.periodKey} @ ${new Date().toISOString()}`);
-            const result = await runReport(period, t.start, t.end, t.label, [office]);
-            await prisma.insulationRevenueCache.upsert({
-              where: { period_periodKey_office: { period, periodKey: t.periodKey, office } },
-              create: { period, periodKey: t.periodKey, office, periodLabel: t.label, rangeStart: t.start, rangeEnd: t.end, rows: result.rows as any, totals: result.totals as any },
-              update: { periodLabel: t.label, rangeStart: t.start, rangeEnd: t.end, rows: result.rows as any, totals: result.totals as any, computedAt: new Date() },
-            });
+            try {
+              const result = await runReport(period, t.start, t.end, t.label, [office]);
+              await prisma.insulationRevenueCache.upsert({
+                where: { period_periodKey_office: { period, periodKey: t.periodKey, office } },
+                create: { period, periodKey: t.periodKey, office, periodLabel: t.label, rangeStart: t.start, rangeEnd: t.end, rows: result.rows as any, totals: result.totals as any },
+                update: { periodLabel: t.label, rangeStart: t.start, rangeEnd: t.end, rows: result.rows as any, totals: result.totals as any, computedAt: new Date() },
+              });
+              ok.push(`${office} ${t.periodKey}`);
+            } catch (e: any) {
+              // FR failed for this office/period: DON'T overwrite the cache (keep the last good numbers), record why,
+              // and carry on with the other offices.
+              failed.push(`${office} ${t.periodKey}: ${String(e?.message || e).slice(0, 200)}`);
+              console.error('insulation-revenue office compute failed:', office, t.periodKey, e);
+            }
           }
         }
-        await setStatus(`done: ${refreshOffices.join(',')} ${period} [${targets.map(t => t.periodKey).join(', ')}] @ ${new Date().toISOString()}`);
+        await setStatus(failed.length
+          ? `done WITH ERRORS (${period}) — kept previous numbers for: ${failed.join(' | ')} — ok: ${ok.join(', ') || 'none'} @ ${new Date().toISOString()}`
+          : `done: ${refreshOffices.join(',')} ${period} [${targets.map(t => t.periodKey).join(', ')}] @ ${new Date().toISOString()}`);
       } catch (e: any) {
         await setStatus(`ERROR: ${period} ${periodKey} — ${String(e).slice(0, 400)} @ ${new Date().toISOString()}`);
         console.error('insulation-revenue refresh error:', e);
