@@ -73,7 +73,7 @@
             "maxDuration": 300
         },
         "src/app/api/cron/insulation-revenue-refresh/route.ts": {
-            "maxDuration": 300
+            "maxDuration": 800
         },
         "src/app/api/cron/insulation-revenue/route.ts": {
             "maxDuration": 800
