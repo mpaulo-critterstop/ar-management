@@ -229,8 +229,8 @@ export async function GET(req: NextRequest) {
   const data = cachedForCsv ? { rows: cachedForCsv.rows as any[], totals: cachedForCsv.totals } : await runReport(period, start, end, label, [readOffice]);
   const rows = data.rows as any[];
   {
-    const header = 'Office,Customer,FR ID,First Day,Last Day,Days,Tech-Days,Unique Techs,Insulation Revenue,Revenue per Tech,Direct Labor Cost,Direct Labor %';
-    const lines = rows.map(r => [r.office, r.customer, r.customerID, r.firstDay, r.lastDay, r.days, r.techDays, r.uniqueTechs, r.insulationRevenue, r.revenuePerTech, '', '']
+    const header = 'Office,Customer,FR ID,First Day,Last Day,Days,Tech-Days,Unique Techs,Insulation Revenue (this period),Revenue per Tech,Spans Periods,Job First Day,Job Last Day,Job Tech-Days,Job Revenue (full),Period Share,Direct Labor Cost,Direct Labor %';
+    const lines = rows.map(r => [r.office, r.customer, r.customerID, r.firstDay, r.lastDay, r.days, r.techDays, r.uniqueTechs, r.insulationRevenue, r.revenuePerTech, r.spansPeriods ? 'Yes' : '', r.jobFirstDay ?? '', r.jobLastDay ?? '', r.jobTechDays ?? '', r.jobRevenue ?? '', r.periodShare ?? '', '', '']
       .map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
     return new NextResponse([header, ...lines].join('\n'), {
       headers: { 'Content-Type': 'text/csv', 'Content-Disposition': `attachment; filename="insulation-revenue-${period}-${fmt(start)}.csv"` },
@@ -276,6 +276,7 @@ async function runReport(period: string, start: Date, end: Date, label: string, 
       if (!INS_TYPES.has(typeId)) continue;
       const custID = String(a.customerID); if (!custID || custID === '0') continue;
       const key = `${officeName}:${custID}`;
+      if (String(a.status) === '-1') continue; // cancelled — not work, doesn't block completion
       if (String(a.status) !== '1') { inProgressCustomers.add(key); continue; } // pending/scheduled -> in progress
       const crew = crewByRoute.get(String(a.routeID)) || [];
       const date = String(a.date || a.dateAdded).slice(0, 10);
@@ -289,21 +290,62 @@ async function runReport(period: string, start: Date, end: Date, label: string, 
     }
   }
 
-  // 4) Completion check (Option C): a job counts only when fully done. Exclude if there's any pending in-window
-  // insulation appt (flagged above) OR any pending/future insulation appt after the window (removal done but
-  // blow-in still upcoming). Look forward ~60 days.
-  const futureStart = fmt(new Date(end.getTime() + 86400000));
-  const futureEnd = fmt(new Date(end.getTime() + 60 * 86400000));
+  // 4) Whole-job view (fixes cross-period DOUBLE COUNTING). A job can span periods (removal Fri, blow-in Mon;
+  // or last days of a month into the next). Each period used to see only its own days but credit the FULL
+  // invoice, so the same revenue landed in both weeks/months. Now, per job, look at the customer's insulation
+  // appts ±60 days, cluster the ones belonging to THIS job (consecutive insulation days ≤ JOB_GAP_DAYS apart),
+  // and:
+  //   • completion: exclude if ANY appt in the job (before, in or after the window) is still pending;
+  //   • allocation: period revenue = job revenue × (in-window tech-days / whole-job tech-days).
+  // Summed across periods, a job's revenue now equals its invoice exactly once; revenue/tech-day is unchanged.
+  const JOB_GAP_DAYS = 21;
+  const lookStart = fmt(new Date(start.getTime() - 60 * 86400000));
+  const lookEnd = fmt(new Date(end.getTime() + 60 * 86400000));
+  const winStart = fmt(start), winEnd = fmt(end);
+  const outsideDays = new Map<string, { date: string; routeID: string }[]>(); // key -> completed out-of-window days
   for (const [key, job] of jobs) {
     if (inProgressCustomers.has(key)) continue;
-    const cfg = OFFICES[job.office]; const auth = `authenticationKey=${cfg.key}&authenticationToken=${cfg.token}`;
-    const futIds: any[] = await searchApptIdsByServiceTypes(cfg, `customerIDs=${job.customerID}&dateStart=${futureStart}&dateEnd=${futureEnd}`, [...INS_TYPES]);
-    if (futIds.length) {
-      const futAppts = await fetchByIds('appointment', 'appointmentIDs', futIds, cfg.key, cfg.token);
-      if (futAppts.some((a: any) => INS_TYPES.has(parseInt(String(a.type || a.serviceTypeID || '0'))) && String(a.status) !== '1')) inProgressCustomers.add(key);
-    }
+    const cfg = OFFICES[job.office];
+    const ids: any[] = await searchApptIdsByServiceTypes(cfg, `customerIDs=${job.customerID}&dateStart=${lookStart}&dateEnd=${lookEnd}`, [...INS_TYPES]);
+    const all = ids.length ? await fetchByIds('appointment', 'appointmentIDs', ids, cfg.key, cfg.token) : [];
+    const ins = all
+      .filter((a: any) => INS_TYPES.has(parseInt(String(a.type || a.serviceTypeID || '0'))) && String(a.status) !== '-1')
+      .map((a: any) => ({ date: String(a.date || a.dateAdded).slice(0, 10), status: String(a.status), routeID: String(a.routeID || '') }))
+      .sort((x, y) => x.date.localeCompare(y.date));
+    // Grow the cluster outward from the in-window days while gaps stay ≤ JOB_GAP_DAYS.
+    const dayNum = (d: string) => Date.parse(d + 'T00:00:00Z') / 86400000;
+    let lo = ins.findIndex(a => a.date >= winStart && a.date <= winEnd);
+    let hi = -1; for (let i = ins.length - 1; i >= 0; i--) if (ins[i].date >= winStart && ins[i].date <= winEnd) { hi = i; break; }
+    if (lo < 0) continue; // shouldn't happen (job built from in-window appts); keep old behavior
+    while (lo > 0 && dayNum(ins[lo].date) - dayNum(ins[lo - 1].date) <= JOB_GAP_DAYS) lo--;
+    while (hi < ins.length - 1 && dayNum(ins[hi + 1].date) - dayNum(ins[hi].date) <= JOB_GAP_DAYS) hi++;
+    const cluster = ins.slice(lo, hi + 1);
+    if (cluster.some(a => a.status !== '1')) { inProgressCustomers.add(key); continue; }
+    const out = cluster.filter(a => a.date < winStart || a.date > winEnd);
+    if (out.length) outsideDays.set(key, out.map(a => ({ date: a.date, routeID: a.routeID })));
+    if (cluster[0].date < job.firstDay) (job as any).jobFirstDay = cluster[0].date;
+    if (cluster[cluster.length - 1].date > job.lastDay) (job as any).jobLastDay = cluster[cluster.length - 1].date;
   }
   for (const key of inProgressCustomers) jobs.delete(key);
+
+  // Crew sizes for the out-of-window days (one batched route fetch per office).
+  const outTechDays = new Map<string, { days: number; techDays: number }>();
+  for (const officeName of offices) {
+    const cfg = OFFICES[officeName]; if (!cfg?.key) continue;
+    const keys = [...outsideDays.keys()].filter(k => k.startsWith(officeName + ':') && jobs.has(k));
+    const rIds = [...new Set(keys.flatMap(k => outsideDays.get(k)!.map(d => d.routeID)).filter(x => x && x !== '0'))];
+    const rts = rIds.length ? await fetchByIds('route', 'routeIDs', rIds, cfg.key, cfg.token) : [];
+    const crewN = new Map<string, number>();
+    for (const r of rts) {
+      const crew = (r.additionalTechs ? String(r.additionalTechs).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+      if (r.assignedTech && String(r.assignedTech) !== '0') crew.push(String(r.assignedTech));
+      crewN.set(String(r.routeID), new Set(crew).size);
+    }
+    for (const k of keys) {
+      const ds = outsideDays.get(k)!;
+      outTechDays.set(k, { days: ds.length, techDays: ds.reduce((s, d) => s + (crewN.get(d.routeID) || 0), 0) });
+    }
+  }
 
   // 3) Per job: pull the customer's FAR invoice line items (productID 10/43) and sum.
   for (const job of jobs.values()) {
@@ -340,13 +382,26 @@ async function runReport(period: string, start: Date, end: Date, label: string, 
     for (const j of jobs.values()) if (!j.customer || j.customer === j.customerID) j.customer = nameMap.get(j.customerID) || `FR ${j.customerID}`;
   }
 
-  const rows = [...jobs.values()].map(j => ({
-    office: j.office, customer: j.customer, customerID: j.customerID,
-    firstDay: j.firstDay, lastDay: j.lastDay, days: j.days,
-    techDays: j.techDays, uniqueTechs: j.techIds.size,
-    insulationRevenue: j.revenue ?? 0,
-    revenuePerTech: j.techDays > 0 ? Math.round(((j.revenue ?? 0) / j.techDays) * 100) / 100 : 0,
-  })).sort((a, b) => b.insulationRevenue - a.insulationRevenue);
+  const rows = [...jobs.values()].map(j => {
+    const key = `${j.office}:${j.customerID}`;
+    const o = outTechDays.get(key) || { days: 0, techDays: 0 };
+    const jobTechDays = j.techDays + o.techDays, jobDays = j.days + o.days;
+    // Share of the job that happened in this period (by tech-days; by days if crews are unknown).
+    const share = o.days === 0 ? 1 : jobTechDays > 0 ? j.techDays / jobTechDays : j.days / jobDays;
+    const jobRevenue = j.revenue ?? 0;
+    const allocated = Math.round(jobRevenue * share * 100) / 100;
+    return {
+      office: j.office, customer: j.customer, customerID: j.customerID,
+      firstDay: j.firstDay, lastDay: j.lastDay, days: j.days,
+      techDays: j.techDays, uniqueTechs: j.techIds.size,
+      insulationRevenue: allocated,
+      revenuePerTech: j.techDays > 0 ? Math.round((allocated / j.techDays) * 100) / 100 : 0,
+      // Whole-job context (differs from the above only when the job crosses into another period).
+      spansPeriods: o.days > 0,
+      jobFirstDay: (j as any).jobFirstDay || j.firstDay, jobLastDay: (j as any).jobLastDay || j.lastDay,
+      jobDays, jobTechDays, jobRevenue, periodShare: Math.round(share * 1000) / 1000,
+    };
+  }).sort((a, b) => b.insulationRevenue - a.insulationRevenue);
 
   const totals = {
     jobs: rows.length,

@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { PageHeader as CCPageHeader } from '@/components/cc/Layout';
 
 type Row = { office: string; customer: string; customerID: string; firstDay: string; lastDay: string;
-  days: number; techDays: number; uniqueTechs: number; insulationRevenue: number; revenuePerTech: number };
+  days: number; techDays: number; uniqueTechs: number; insulationRevenue: number; revenuePerTech: number;
+  spansPeriods?: boolean; jobFirstDay?: string; jobLastDay?: string; jobTechDays?: number; jobRevenue?: number; periodShare?: number };
 
 // Build recent period options (client-side): last 12 Mondays, last 6 months.
 function recentWeeks(n = 12): { key: string; label: string }[] {
@@ -131,7 +132,14 @@ export default function InsulationRevenueReport() {
             <tbody>
               {rows.map(r => (
                 <tr key={r.customerID}>
-                  <td style={tdL}>{r.customer}</td>
+                  <td style={tdL}>{r.customer}
+                    {r.spansPeriods && (
+                      <span title={`Job ran ${r.jobFirstDay} → ${r.jobLastDay} (${r.jobTechDays} tech-days, ${money(r.jobRevenue ?? 0)} total). This ${period} gets ${Math.round((r.periodShare ?? 0) * 100)}% by tech-days.`}
+                        style={{ marginLeft: 8, fontSize: 10, padding: '1px 6px', borderRadius: 4, background: '#232329', color: '#DBA14E', cursor: 'help' }}>
+                        split {Math.round((r.periodShare ?? 0) * 100)}%
+                      </span>
+                    )}
+                  </td>
                   <td style={tdL}>{r.office}</td>
                   <td style={td}>{r.days}</td>
                   <td style={td}>{r.techDays}</td>
