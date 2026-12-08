@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
     if (!isExclusion || !ev.customerUuid) continue;
     if (seen.has(ev.customerUuid)) continue;
     seen.add(ev.customerUuid);
-    candidates.push({ customerUuid: ev.customerUuid, receivedAt: ev.receivedAt, title });
+    candidates.push({ customerUuid: ev.customerUuid, proposalUuid: ev.proposalUuid || null, receivedAt: ev.receivedAt, title });
   }
 
   // 3) which candidates have a MISSING or ERRORED estimate record?
@@ -79,7 +79,7 @@ export async function GET(req: NextRequest) {
   for (const c of needsBackfill) {
     if (slCalls >= max) { results.push({ customerUuid: c.customerUuid, status: 'skipped — hit max cap' }); continue; }
     slCalls++;
-    const est = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${c.customerUuid}`).then(r => r.json()).catch(e => ({ error: String(e) }));
+    const est = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${c.customerUuid}${c.proposalUuid ? `&proposal_uuid=${c.proposalUuid}` : ''}`).then(r => r.json()).catch(e => ({ error: String(e) }));
     if (est?.error) {
       results.push({ customerUuid: c.customerUuid, status: 'estimator error', error: est.error });
     } else {

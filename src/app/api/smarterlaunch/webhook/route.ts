@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
       try {
         const base = process.env.NEXT_PUBLIC_BASE_URL || 'https://hub.critterstop.com';
         // Call the estimator (it pulls quantities + story/difficulty tags from SmarterLaunch and computes).
-        const est = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${customerUuid}`).then(r => r.json()).catch(e => ({ error: String(e) }));
+        const est = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${customerUuid}${proposalUuid ? `&proposal_uuid=${proposalUuid}` : ''}`).then(r => r.json()).catch(e => ({ error: String(e) }));
         // Store the estimate keyed by CUSTOMER (FR id preferred, else customer uuid), so a new/updated accepted
         // proposal for the same customer REPLACES the old one — one active exclusion job per customer, latest wins.
         const resolvedFrEarly = (est && est.frCustomerId) || frCustomerId || customerUuid;

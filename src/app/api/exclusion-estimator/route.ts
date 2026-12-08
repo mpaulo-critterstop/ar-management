@@ -137,13 +137,43 @@ export async function GET(req: NextRequest) {
   // Pull the customer's accepted Permanent Rodent Solution proposal, read quantities + tags.
   const slBase = 'https://api.smarterlaunch.com/api/v1';
   const h = { 'X-API-Key': KEY, 'Accept': 'application/json' };
-  const pr = await fetch(`${slBase}/proposals?customer_uuid=${custUuid}`, { headers: h }).then(r => r.json()).catch(() => null);
-  const props = (pr?.data || []).filter((p: any) => String(p.proposal_template_title || '').includes('Permanent Rodent Solution'));
-  const accepted = props.find((p: any) => (p.status?.status_code === 'PROPOSAL_ACCEPTED')) || props[0];
-  if (!accepted) return NextResponse.json({ error: 'No Permanent Rodent Solution proposal found for this customer.' });
-
-  const det = await fetch(`${slBase}/proposals/${accepted.uuid}`, { headers: h }).then(r => r.json()).catch(() => null);
-  const d = det?.data || {};
+  // Every SL call checks the HTTP status: an SL error (e.g. the 429 daily limit) used to come back as an empty
+  // list and was reported as "No Permanent Rodent Solution proposal found", hiding the real cause.
+  const slGet = async (path: string) => {
+    const r = await fetch(`${slBase}${path}`, { headers: h });
+    if (!r.ok) throw new Error(`SmarterLaunch ${r.status}${r.status === 429 ? ' (daily limit reached)' : ''} on ${path.split('?')[0]}`);
+    return r.json();
+  };
+  const proposalUuid = sp.get('proposal_uuid'); // known by the webhook/backfill → fetch that exact proposal
+  let accepted: any, d: any;
+  try {
+    if (proposalUuid) {
+      // Direct: ONE SL call, no title matching (the webhook already identified the accepted proposal).
+      // A 404 (id wasn't really a proposal uuid) falls back to the search below; any other SL error is reported.
+      try {
+        const det = await slGet(`/proposals/${proposalUuid}`);
+        if (det?.data) {
+          d = det.data;
+          accepted = { uuid: proposalUuid, title: d.title, status: d.status, customer_account_name: d.customer_account_name, customer: d.customer };
+        }
+      } catch (e: any) { if (!/SmarterLaunch 404/.test(String(e?.message))) throw e; }
+    }
+    if (!d) {
+      // Search: match the proposal's own title OR its template title (same rule the webhook uses).
+      const pr = await slGet(`/proposals?customer_uuid=${custUuid}`);
+      const all: any[] = pr?.data || [];
+      const isPRS = (p: any) => /Permanent Rodent Solution/i.test(`${p.proposal_template_title || ''} ${p.proposal_template?.title || ''} ${p.title || ''}`);
+      const props = all.filter(isPRS);
+      accepted = props.find((p: any) => (p.status?.status_code === 'PROPOSAL_ACCEPTED')) || props[0];
+      if (!accepted) {
+        return NextResponse.json({ error: `No Permanent Rodent Solution proposal found for this customer — SL returned ${all.length} proposal(s): ${all.map(p => `"${p.title}" [template: "${p.proposal_template_title || p.proposal_template?.title || ''}"]`).join(', ').slice(0, 400)}` });
+      }
+      const det = await slGet(`/proposals/${accepted.uuid}`);
+      d = det?.data || {};
+    }
+  } catch (e: any) {
+    return NextResponse.json({ error: String(e?.message || e) });
+  }
   const tags = (d.tags || []).map((t: any) => String(t.name || ''));
   const stories = tags.some((t: string) => t.includes('2 Story')) ? 2 : 1;
   // New tag names: "Roof Difficulty - Easy/Moderate/Difficult" → parse the value AFTER the dash (note: the label

@@ -137,7 +137,7 @@ export async function GET(req: NextRequest) {
     if (rec.customerUuid && (!rec.estimate || !rec.estimate.customer)) {
       try {
         const base = process.env.NEXT_PUBLIC_BASE_URL || 'https://hub.critterstop.com';
-        const fresh = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${rec.customerUuid}`).then(r => r.json()).catch(() => null);
+        const fresh = await fetch(`${base}/api/exclusion-estimator?token=critterstop2026&customer_uuid=${rec.customerUuid}${rec.proposalUuid ? `&proposal_uuid=${rec.proposalUuid}` : ''}`).then(r => r.json()).catch(() => null);
         if (fresh && !fresh.error) rec.estimate = fresh;
       } catch {}
     }
