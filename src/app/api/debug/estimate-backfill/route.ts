@@ -60,7 +60,15 @@ export async function GET(req: NextRequest) {
       acceptedExclusionsInLog: candidates.length,
       needBackfill: needsBackfill.length,
       note: `add &confirm=1 to re-run the estimator (throttled). Will cap at &max=${max} SL calls, ${delayMs}ms apart.`,
-      sample: needsBackfill.slice(0, 25).map(c => ({ customerUuid: c.customerUuid, acceptedAt: c.receivedAt })),
+      sample: needsBackfill.slice(0, 25).map(c => {
+        const rec = estByUuid[c.customerUuid];
+        return {
+          customerUuid: c.customerUuid, acceptedAt: c.receivedAt,
+          reason: !rec ? 'no estimate record (background step crashed?)' : rec.estimate?.error ? 'estimator error' : 'estimate has no hours',
+          error: rec?.estimate?.error ? String(rec.estimate.error).slice(0, 300) : undefined,
+          frCustomerId: rec?.frCustomerId, pm: rec?.pm, computedAt: rec?.computedAt,
+        };
+      }),
     });
   }
 
