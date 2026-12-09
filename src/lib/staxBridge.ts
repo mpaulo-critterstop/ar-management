@@ -142,12 +142,18 @@ export async function processStaxTransaction(txn: any, source: 'webhook' | 'poll
   // once (or alongside another path) near-simultaneously, and both callers would pass a plain findUnique check and
   // each write a payment to FR (observed: duplicate FR payments 84054/84055 for one Stax charge). To prevent that,
   // we claim the row atomically: a concurrent updateMany that only ONE caller can win (pending/new -> claimed).
+  // FINAL statuses are never reprocessed. 'ach_returned' MUST be here: the hourly reconcile re-scans old charges,
+  // and re-processing an ACH-returned charge found its (reversed) FR payment by notes and flipped the row back to
+  // 'written' — which made the void handler reverse the FR payment AGAIN on the next run (Trevor Szymanski, 12/9).
+  // 'declined' (Stax never retries a declined txn) and 'onsite' (awaiting a manual link) are final too.
+  // Still retried by the poll: pending, failed, flagged (e.g. a PM adds the FR ID to the Stax customer later), skipped.
+  const FINAL = ['written', 'claimed', 'ach_returned', 'declined', 'onsite'];
   const existing = await prisma.staxPayment.findUnique({ where: { staxTransactionId } }).catch(() => null);
-  if (existing && (existing.status === 'written' || existing.status === 'claimed')) return { status: 'already_written' };
+  if (existing && FINAL.includes(existing.status)) return { status: 'already_written', reason: `final status ${existing.status}` } as any;
   if (existing) {
-    // Row exists (pending/failed/etc.) — try to claim it; only succeeds if still not written/claimed.
+    // Row exists (pending/failed/etc.) — try to claim it; only succeeds if still not final.
     const claimed = await prisma.staxPayment.updateMany({
-      where: { staxTransactionId, status: { notIn: ['written', 'claimed'] } },
+      where: { staxTransactionId, status: { notIn: FINAL } },
       data: { status: 'claimed' },
     }).catch(() => ({ count: 0 }));
     if (!claimed.count) return { status: 'already_written' }; // another caller won the claim

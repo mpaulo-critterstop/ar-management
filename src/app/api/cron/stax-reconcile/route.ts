@@ -13,10 +13,19 @@ const FR_BASE = 'https://critterstoppest.fieldroutes.com/api';
 
 // When Stax voids/returns a charge that we already recorded to FR (e.g. ACH return R03 days later), reverse the
 // FR payment via payment/createRefund. Idempotent: the charge's ledger row is flipped to 'ach_returned' once.
-async function handleAchVoidByParent(parentChargeId: string, dry: boolean): Promise<{ reversed: boolean; frPaymentId: string | null } | null> {
+async function handleAchVoidByParent(parentChargeId: string, voidTxnId: string, dry: boolean): Promise<{ reversed: boolean; frPaymentId: string | null } | null> {
+  // ONE reversal per void, ever. A 'void:<voidTxnId>' marker row records that this void was handled; without it,
+  // anything that flipped the charge row back to 'written' made the next hourly run reverse the FR payment again.
+  const voidKey = `void:${voidTxnId}`;
+  const handledBefore = await prisma.staxPayment.findUnique({ where: { staxTransactionId: voidKey } }).catch(() => null);
+  if (handledBefore) return null;
   const ledger = await prisma.staxPayment.findUnique({ where: { staxTransactionId: parentChargeId } }).catch(() => null);
   if (!ledger || ledger.status !== 'written' || !ledger.frPaymentId) return null; // not ours / not written / already handled
   if (dry) return { reversed: false, frPaymentId: ledger.frPaymentId };
+  // Claim the void first (unique id) so concurrent runs can't both reverse.
+  try {
+    await prisma.staxPayment.create({ data: { staxTransactionId: voidKey, amount: -(ledger.amount || 0), staxType: 'void', status: 'skipped', office: ledger.office, frCustomerId: ledger.frCustomerId, failReason: `ACH void of ${parentChargeId}; FR payment ${ledger.frPaymentId} reversed`, source: 'poll', processedAt: new Date() } });
+  } catch { return null; }
   const office = ledger.office || '';
   const cfg = (FR_OFFICES as any)[office];
   let reversed = false;
@@ -68,7 +77,7 @@ export async function GET(req: NextRequest) {
       if (type === 'void' && txn?.success) {
         const parentId = txn?.parent_id || txn?.transaction_id || txn?.parent_transaction_id || null;
         if (parentId) {
-          const handled = await handleAchVoidByParent(parentId, dry);
+          const handled = await handleAchVoidByParent(parentId, String(txn.id), dry);
           if (handled) { summary.ach_reversed = (summary.ach_reversed || 0) + 1; if (handled.reversed) recovered.push({ reversal: true, voidTxn: txn.id, parentCharge: parentId, frPaymentId: handled.frPaymentId }); }
         }
         continue;
