@@ -33,7 +33,9 @@ export async function GET(req: NextRequest) {
     if (!c) continue;
 
     // Unpaid invoices carrying the bad rate
-    const tIds: string[] = c.ticketIDs ? String(c.ticketIDs).split(',').filter(Boolean) : [];
+    // ticket/search (not customer.ticketIDs — that list can omit new/future-dated invoices, e.g. 289299)
+    const ts: any = await fetch(`${FR}/ticket/search?customerIDs=${id}&${auth}`).then(r => r.json()).catch(() => null);
+    const tIds: string[] = (ts?.ticketIDs || []).map(String).sort((a: string, b: string) => Number(a) - Number(b));
     const getTickets = async () => {
       if (!tIds.length) return [] as any[];
       const ids = tIds.length === 1 ? [tIds[0], tIds[0]] : tIds.slice(-50);
@@ -41,7 +43,7 @@ export async function GET(req: NextRequest) {
       return (j?.tickets || []).map((t: any) => ({ ticketID: String(t.ticketID), date: t.invoiceDate, subTotal: t.subTotal, taxAmount: t.taxAmount, total: t.total, balance: t.balance, taxRate: t.taxRate, serviceTaxable: t.serviceTaxable }));
     };
     const ticketsBefore = await getTickets();
-    const badTickets = ticketsBefore.filter((t: any) => Number(t.taxRate) > 1 && Number(t.balance) > 0 || (Number(t.taxRate) > 1 && Number(t.total) === 0));
+    const badTickets = ticketsBefore.filter((t: any) => Number(t.taxRate) > 1 && (Number(t.balance) > 0 || Number(t.total) === 0));
 
     const before = { taxRate: c.taxRate, zipTaxID: c.zipTaxID };
     if (!confirm) return NextResponse.json({
