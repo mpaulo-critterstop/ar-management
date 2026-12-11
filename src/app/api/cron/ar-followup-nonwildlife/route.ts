@@ -9,7 +9,7 @@
 //   optional: &office=ATX (default: only offices with a configured webhook), &limit=200, &days=1
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isPaidByCheck } from '@/lib/paidByCheck';
+import { exclusionFlagStatus } from '@/lib/paidByCheck';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
     const testInvId = searchParams.get('invoiceId');
     if (!testInvId) return NextResponse.json({ error: 'need invoiceId' }, { status: 400 });
     const rows = await prisma.$queryRawUnsafe(`
-      SELECT i.*, c.name as "customerName", c.phone, c.email, c."serviceAddr", c."externalId" as "customerExternalId"
+      SELECT i.*, c.name as "customerName", c.phone, c.email, c."serviceAddr", c."externalId" as "customerExternalId", c."paidByCheck" as "custFlagged"
       FROM invoices i JOIN customers c ON c.id = i."customerId"
       WHERE i."externalId" = '${testInvId.replace(/'/g, "")}' LIMIT 1
     `) as any[];
@@ -97,7 +97,10 @@ export async function GET(req: NextRequest) {
       AND i.paid < i.amount
       AND (i.amount - i.paid) >= 10   -- minimum balance floor: don't dun for < $10
       AND i."arFollowupSent" = false
-      AND c."excludeFromAutomation" = false
+      AND (c."excludeFromAutomation" = false
+           -- excluded ONLY by an AR flag (Paid by Check / Financing / On-going Project): re-checked live below,
+           -- so the day the flag is removed in FR they enroll, instead of waiting for the rolling flag sync.
+           OR (c."paidByCheck" = true AND c."commercialAccount" = false AND c."masterAccountId" IS NULL AND c."billToAccountId" IS NULL))
       AND i.office IN (${officeCsv})
       ${singleInvoiceId
         ? `AND i."externalId" = '${singleInvoiceId.replace(/'/g, "")}'`
@@ -115,7 +118,10 @@ export async function GET(req: NextRequest) {
     if (!webhook) { skippedNoWebhook++; continue; }
 
     // Fresh Paid-by-Check check at send time — don't chase a customer whose check is in transit.
-    if (await isPaidByCheck(inv.office, inv.customerExternalId, inv.customerId)) {
+    // Live flag check. true = still flagged -> skip. null (FR error) -> skip ONLY if the Hub has them flagged
+    // (fail closed for flagged customers; unflagged customers aren't blocked by an FR hiccup, as before).
+    const flagStatus = await exclusionFlagStatus(inv.office, inv.customerExternalId, inv.customerId);
+    if (flagStatus === true || (flagStatus === null && inv.custFlagged)) {
       skippedPaidByCheck++;
       results.push({ office: inv.office, invoiceId: inv.externalId, customer: inv.customerName, status: 'skipped_paid_by_check' });
       continue;

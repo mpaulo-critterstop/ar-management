@@ -32,6 +32,28 @@ async function getExclusionFlags(): Promise<string[]> {
 // caller should NOT skip on null, i.e. fail-open to sending, since a missed send is less harmful than wrongly
 // chasing — but here we actually fail-SAFE: treat inconclusive as "don't block", because the nightly sync +
 // the Hub flag already provide a backstop). customerHubId optional (to persist the flag).
+// Tri-state flag check: true = an exclusion flag is ON, false = conclusively none, null = FR error (unknown).
+// Callers re-checking a customer who is CURRENTLY flagged in the Hub must treat null as "still excluded".
+export async function exclusionFlagStatus(office: string, customerExternalId: string | null | undefined, customerHubId?: string | null): Promise<boolean | null> {
+  const creds = OFFICE_CREDS[office];
+  if (!creds || !customerExternalId) return null;
+  const auth = `authenticationKey=${creds.key}&authenticationToken=${creds.token}`;
+  try {
+    const j = await fetch(`${FR_BASE}/customerFlag/search?${auth}&customerIDs=${customerExternalId}&includeData=1`).then(r => r.json());
+    if (j?.success !== true) return null;
+    const exclusionFlags = (await getExclusionFlags()).map(normFlag);
+    const flagged = (j.customerFlags || []).some((f: any) => exclusionFlags.includes(normFlag(f.flag)) && String(f.flagValue).toLowerCase() === 'on');
+    if (customerHubId) {
+      const c = await prisma.customer.findUnique({ where: { id: customerHubId }, select: { paidByCheck: true, commercialAccount: true, masterAccountId: true, billToAccountId: true } });
+      if (c && c.paidByCheck !== flagged) {
+        const otherExclusions = c.commercialAccount || !!c.masterAccountId || !!c.billToAccountId;
+        await prisma.customer.update({ where: { id: customerHubId }, data: { paidByCheck: flagged, excludeFromAutomation: otherExclusions || flagged } }).catch(() => {});
+      }
+    }
+    return flagged;
+  } catch { return null; }
+}
+
 export async function isPaidByCheck(office: string, customerExternalId: string | null | undefined, customerHubId?: string | null): Promise<boolean> {
   const creds = OFFICE_CREDS[office];
   if (!creds || !customerExternalId) return false;
