@@ -371,6 +371,9 @@ async function processTicket(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...basePayload, event: 'partial_payment' }),
           }).catch(() => {});
+          // Move the baseline up to this payment, otherwise every later sync (paid still > old baseline) re-fires
+          // 'partial_payment' for the same payment.
+          await prisma.invoice.update({ where: { id: result.id }, data: { arEnrolledPaid: newPaid } }).catch(() => {});
         } else if (isWildlifeAr && amount < prevAmount && newPaid === prevPaid) {
           // Discount applied — update contact balance but stay in sequence (wildlife only)
           await fetch(AR_FOLLOWUP_WEBHOOK, {

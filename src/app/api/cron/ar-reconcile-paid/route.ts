@@ -76,6 +76,13 @@ export async function GET(req: NextRequest) {
     // PAID-only — it has no partial sequence — so a non-wildlife PARTIAL has no webhook to fire; skip it.
     const isWildlifeAr = AR_WILDLIFE_SERVICE_IDS.has(Number(inv.serviceId));
     if (!isFullyPaid && !isWildlifeAr) { partialSkippedNonWildlife.count++; skipped++; continue; }
+    // PARTIAL only when a payment arrived AFTER enrollment (or after the last partial we notified) — same rule as
+    // sync/auto. Before this, the sweep fired 'partial_payment' for EVERY enrolled invoice with paid > 0, so an
+    // invoice that was already partially paid when it went overdue got "we received your payment" the next day
+    // even though nothing new was paid. No baseline recorded -> can't tell -> don't fire (sync/auto still catches
+    // genuinely new payments).
+    const baseline = (inv as any).arEnrolledPaid;
+    if (!isFullyPaid && (baseline == null || paid <= Number(baseline) + 0.005)) { skipped++; continue; }
 
     const nameParts = (inv.customer?.name || '').trim().split(' ');
     const payload = {
@@ -111,6 +118,8 @@ export async function GET(req: NextRequest) {
           await prisma.invoice.update({ where: { id: inv.id }, data: { arFollowupSent: false } });
           paidFired++;
         } else {
+          // Move the baseline up so this same payment is never announced again.
+          await prisma.invoice.update({ where: { id: inv.id }, data: { arEnrolledPaid: paid } }).catch(() => {});
           partialFired++;
         }
         results.push({ invoiceId: inv.externalId || inv.id, customer: inv.customer?.name, fired: payload.event, httpStatus: res.status });
