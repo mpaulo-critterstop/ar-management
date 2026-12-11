@@ -3,24 +3,26 @@
 // sync). FR's customerFlag/search is reliable per single customer (bulk pagination is broken — see
 // sync-paid-by-check), so we check one customer at a time, which is exactly the shape needed here.
 import { prisma } from '@/lib/prisma';
+import { FR_OFFICES } from '@/lib/helcimBridge';
 
 const FR_BASE = 'https://critterstoppest.fieldroutes.com/api';
-const OFFICE_CREDS: Record<string, { key: string; token: string }> = {
-  DFW: {
-    key: '6t0i20austp8ts2ln5296vi45qifgjrh08bbpfp1svijke8enjpr8d55qo81nsml',
-    token: 'uinj35806p728f9bktr984gsml74a8to077g6ufpjcvlk7v5g0bgqe256l2nn5gb',
-  },
-};
+// All four offices (was DFW-only, so flags were ignored in ATX/OKC/CStat).
+const OFFICE_CREDS: Record<string, { key: string; token: string }> = Object.fromEntries(
+  Object.entries(FR_OFFICES).map(([o, c]) => [o, { key: c.key, token: c.token }]),
+);
 // FR flags that mean "do not chase this customer for payment" — their money is coming another way.
 //   "Paid by Check"  → check is in transit (mail→deposit lag of days to weeks)
 //   "Financing"      → customer financed via Regions Bank / Wisetack; we bill the partner at closeout, not the customer
-// Exact FR flag text (case-insensitive match). Override via app_settings 'ar_exclusion_flags' (JSON string[]).
-const DEFAULT_EXCLUSION_FLAGS = ['Paid by Check', 'Financing'];
+//   "On-going Project" → job still in progress; don't dun the open balance until it's closed out
+// Matching ignores case, spaces and punctuation ("Ongoing Project" = "On-going Project").
+// app_settings 'ar_exclusion_flags' (JSON string[]) ADDS to these defaults (it no longer replaces them).
+export const DEFAULT_EXCLUSION_FLAGS = ['Paid by Check', 'Financing', 'On-going Project'];
+export const normFlag = (s: any) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
 async function getExclusionFlags(): Promise<string[]> {
   try {
     const row = await prisma.appSetting.findUnique({ where: { key: 'ar_exclusion_flags' } });
-    if (row?.value) { const a = JSON.parse(row.value); if (Array.isArray(a) && a.length) return a; }
+    if (row?.value) { const a = JSON.parse(row.value); if (Array.isArray(a) && a.length) return [...new Set([...DEFAULT_EXCLUSION_FLAGS, ...a])]; }
   } catch { /* default */ }
   return DEFAULT_EXCLUSION_FLAGS;
 }
@@ -37,9 +39,9 @@ export async function isPaidByCheck(office: string, customerExternalId: string |
   try {
     const j = await fetch(`${FR_BASE}/customerFlag/search?${auth}&customerIDs=${customerExternalId}&includeData=1`).then(r => r.json());
     if (j?.success !== true) return false; // inconclusive → don't block the send; backstops handle it
-    const exclusionFlags = (await getExclusionFlags()).map(s => s.toLowerCase());
+    const exclusionFlags = (await getExclusionFlags()).map(normFlag);
     const flagged = (j.customerFlags || []).some((f: any) =>
-      exclusionFlags.includes(String(f.flag).toLowerCase()) && String(f.flagValue).toLowerCase() === 'on');
+      exclusionFlags.includes(normFlag(f.flag)) && String(f.flagValue).toLowerCase() === 'on');
     // Persist to the Hub so other surfaces (collections tracker, reports) stay consistent.
     if (customerHubId) {
       const c = await prisma.customer.findUnique({ where: { id: customerHubId }, select: { paidByCheck: true, commercialAccount: true, masterAccountId: true, billToAccountId: true } });

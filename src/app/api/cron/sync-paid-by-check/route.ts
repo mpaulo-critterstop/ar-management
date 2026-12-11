@@ -10,22 +10,20 @@
 //   &dry=1   → preview (no writes)
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { FR_OFFICES } from '@/lib/helcimBridge';
+import { DEFAULT_EXCLUSION_FLAGS, normFlag } from '@/lib/paidByCheck';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 const FR_BASE = 'https://critterstoppest.fieldroutes.com/api';
-const OFFICE_CREDS: Record<string, { key: string; token: string }> = {
-  DFW: {
-    key: '6t0i20austp8ts2ln5296vi45qifgjrh08bbpfp1svijke8enjpr8d55qo81nsml',
-    token: 'uinj35806p728f9bktr984gsml74a8to077g6ufpjcvlk7v5g0bgqe256l2nn5gb',
-  },
-};
+const OFFICE_CREDS: Record<string, { key: string; token: string }> = Object.fromEntries(
+  Object.entries(FR_OFFICES).map(([o, c]) => [o, { key: c.key, token: c.token }]),
+);
 // Flags that mean "don't chase for payment" — Paid by Check (check in transit) + Financing (Regions/Wisetack,
 // billed to the partner at closeout). Override via app_settings 'ar_exclusion_flags'.
-const DEFAULT_EXCLUSION_FLAGS = ['Paid by Check', 'Financing'];
 async function getExclusionFlags(): Promise<string[]> {
-  try { const row = await prisma.appSetting.findUnique({ where: { key: 'ar_exclusion_flags' } }); if (row?.value) { const a = JSON.parse(row.value); if (Array.isArray(a) && a.length) return a; } } catch {}
+  try { const row = await prisma.appSetting.findUnique({ where: { key: 'ar_exclusion_flags' } }); if (row?.value) { const a = JSON.parse(row.value); if (Array.isArray(a) && a.length) return [...new Set([...DEFAULT_EXCLUSION_FLAGS, ...a])]; } } catch {}
   return DEFAULT_EXCLUSION_FLAGS;
 }
 
@@ -58,7 +56,7 @@ export async function GET(req: NextRequest) {
   });
 
   // Check each overdue customer's "Paid by Check" flag directly (reliable per-customer).
-  const exclusionFlags = (await getExclusionFlags()).map(s => s.toLowerCase());
+  const exclusionFlags = (await getExclusionFlags()).map(normFlag);
   const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
   const paidByCheckFrIds = new Set<string>();
   const conclusivelyChecked = new Set<string>();
@@ -81,7 +79,7 @@ export async function GET(req: NextRequest) {
     const recs = j.customerFlags || [];
     totalRecords += recs.length;
     conclusivelyChecked.add(c.externalId!);
-    if (recs.some((f: any) => exclusionFlags.includes(String(f.flag).toLowerCase()) && String(f.flagValue).toLowerCase() === 'on')) {
+    if (recs.some((f: any) => exclusionFlags.includes(normFlag(f.flag)) && String(f.flagValue).toLowerCase() === 'on')) {
       paidByCheckFrIds.add(c.externalId!);
     }
     if (!dry) await prisma.customer.update({ where: { id: c.id }, data: { flagCheckedAt: now } }).catch(() => {});
