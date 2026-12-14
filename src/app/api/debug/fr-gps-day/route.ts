@@ -86,20 +86,28 @@ export async function GET(req: NextRequest) {
     for (const a of attempts) {
       const s: any = await j(`${FR}/employeeLocation/search?employeeIDs=${emp}&${a.q}&${auth}`);
       const got: any[] = s?.employeeLocationIDs || s?.locationIDs || s?.ids || [];
-      tried.push({ style: a.style, success: s?.success ?? null, count: got.length, error: s?.errorMessage ?? null, keys: s ? Object.keys(s).slice(0, 8) : null });
+      tried.push({ style: a.style, success: s?.success ?? null, count: got.length, error: s?.errorMessage ?? null, ignoredParams: s?.ignoredParams ?? null });
       if (got.length && got.length < 5000) { used = a.style; ids = got; break; }
     }
     // fetch points (chunks of 500), then keep only this calendar date
-    const pts: any[] = [];
+    const pts: any[] = []; const perEmpGetErr: any = {};
     for (let i = 0; i < ids.length && i < 5000; i += 500) {
       const g: any = await j(`${FR}/employeeLocation/get?employeeLocationIDs=${idp(ids.slice(i, i + 500))}&${auth}`);
-      pts.push(...(g?.employeeLocations || g?.locations || []));
+      const got = g?.employeeLocations || g?.locations || [];
+      if (!got.length && g && !pts.length) (perEmpGetErr as any).v = { keys: Object.keys(g).slice(0, 10), error: g.errorMessage ?? null };
+      pts.push(...got);
     }
     const sample = pts[0] || null;
     const timeKey = sample ? (['time', 'dateTime', 'dateAdded', 'timestamp'].find(k => sample[k]) || 'time') : 'time';
     const latKey = sample ? (['latitude', 'lat'].find(k => sample[k] != null) || 'latitude') : 'latitude';
     const lngKey = sample ? (['longitude', 'lng', 'long'].find(k => sample[k] != null) || 'longitude') : 'longitude';
-    const day = pts.map(p => ({ t: String(p[timeKey] || ''), lat: Number(p[latKey]), lng: Number(p[lngKey]) }))
+    // FR may IGNORE employeeIDs (it did: two employees got identical results), so filter by employee here.
+    const allDates = pts.map(p => String(p[timeKey] || '').slice(0, 10)).filter(Boolean).sort();
+    const byEmp: Record<string, number> = {};
+    pts.forEach(p => { const k = String(p.employeeID); byEmp[k] = (byEmp[k] || 0) + 1; });
+    const fetchedDiag = { idsFound: ids.length, recordsFetched: pts.length, dateRange: allDates.length ? [allDates[0], allDates[allDates.length - 1]] : null, employeesInFetched: Object.keys(byEmp).length, thisEmployeeRecords: byEmp[emp] || 0 };
+    const day = pts.filter(p => String(p.employeeID) === emp)
+      .map(p => ({ t: String(p[timeKey] || ''), lat: Number(p[latKey]), lng: Number(p[lngKey]) }))
       .filter(p => p.t.startsWith(date) && p.lat && p.lng).sort((a, b) => a.t.localeCompare(b.t));
     // group into stops / moves
     const segs: any[] = [];
@@ -110,7 +118,7 @@ export async function GET(req: NextRequest) {
     }
     perEmp.push({
       employeeID: emp, name: names.get(emp) || null, onRoute: emp === main ? 'requested' : 'crewmate',
-      dateFilterUsed: used, searchAttempts: tried, pointsThatDay: day.length, firstPoint: day[0]?.t || null, lastPoint: day[day.length - 1]?.t || null,
+      dateFilterUsed: used, searchAttempts: tried, fetched: { ...fetchedDiag, getError: perEmpGetErr.v ?? null }, pointsThatDay: day.length, firstPoint: day[0]?.t || null, lastPoint: day[day.length - 1]?.t || null,
       sampleRecordFields: sample ? Object.keys(sample) : null,
       places: segs.map(s => ({ from: s.from.slice(11, 16), to: s.to.slice(11, 16), at: label(s.lat, s.lng), points: s.points })),
       ...(raw ? { rawPoints: day } : {}),
