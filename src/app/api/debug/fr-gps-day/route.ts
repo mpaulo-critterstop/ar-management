@@ -84,7 +84,7 @@ export async function GET(req: NextRequest) {
   for (const emp of emps) {
     let used: any = null, ids: any[] = []; const tried: any[] = [];
     for (const a of attempts) {
-      const s: any = await j(`${FR}/employeeLocation/search?employeeIDs=${emp}&${a.q}&${auth}`);
+      const s: any = await j(`${FR}/employeeLocation/search?employeeIDs=${emp}&employeeID=${emp}&${a.q}&${auth}`);
       const got: any[] = s?.employeeLocationIDs || s?.locationIDs || s?.ids || [];
       tried.push({ style: a.style, success: s?.success ?? null, count: got.length, error: s?.errorMessage ?? null, ignoredParams: s?.ignoredParams ?? null });
       if (got.length && got.length < 5000) { used = a.style; ids = got; break; }
@@ -92,7 +92,8 @@ export async function GET(req: NextRequest) {
     // fetch points (chunks of 500), then keep only this calendar date
     const pts: any[] = []; const perEmpGetErr: any = {};
     for (let i = 0; i < ids.length && i < 5000; i += 500) {
-      const g: any = await j(`${FR}/employeeLocation/get?employeeLocationIDs=${idp(ids.slice(i, i + 500))}&${auth}`);
+      const g: any = await j(`${FR}/employeeLocation/get?locationIDs=${idp(ids.slice(i, i + 500))}&${auth}`);
+      if (i === 0) (perEmpGetErr as any).ignored = g?.ignoredParams ?? null;
       const got = g?.employeeLocations || g?.locations || [];
       if (!got.length && g && !pts.length) (perEmpGetErr as any).v = { keys: Object.keys(g).slice(0, 10), error: g.errorMessage ?? null };
       pts.push(...got);
@@ -118,7 +119,7 @@ export async function GET(req: NextRequest) {
     }
     perEmp.push({
       employeeID: emp, name: names.get(emp) || null, onRoute: emp === main ? 'requested' : 'crewmate',
-      dateFilterUsed: used, searchAttempts: tried, fetched: { ...fetchedDiag, getError: perEmpGetErr.v ?? null }, pointsThatDay: day.length, firstPoint: day[0]?.t || null, lastPoint: day[day.length - 1]?.t || null,
+      dateFilterUsed: used, searchAttempts: tried, fetched: { ...fetchedDiag, getError: perEmpGetErr.v ?? null, getIgnoredParams: perEmpGetErr.ignored ?? null }, pointsThatDay: day.length, firstPoint: day[0]?.t || null, lastPoint: day[day.length - 1]?.t || null,
       sampleRecordFields: sample ? Object.keys(sample) : null,
       places: segs.map(s => ({ from: s.from.slice(11, 16), to: s.to.slice(11, 16), at: label(s.lat, s.lng), points: s.points })),
       ...(raw ? { rawPoints: day } : {}),
