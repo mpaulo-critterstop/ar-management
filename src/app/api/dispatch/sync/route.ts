@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { isPastDue } from '@/lib/arDates';
 import { loadCloseoutFormDates } from '@/lib/closeout';
 import { waitUntil } from '@vercel/functions';
 
@@ -272,7 +273,7 @@ async function syncDispatch(office: string, key: string, token: string) {
           const paidAmt = Number(inv?.paid ?? 0);
           const amt = Number(inv?.amount ?? 0);
           const newStatus = (amt > 0 && paidAmt >= amt) ? 'PAID'
-            : (closedOutDate < new Date() ? 'OVERDUE' : 'CURRENT');
+            : (isPastDue(closedOutDate) ? 'OVERDUE' : 'CURRENT');
           await prisma.invoice.update({
             where: { id: job.invoice.id },
             data: {

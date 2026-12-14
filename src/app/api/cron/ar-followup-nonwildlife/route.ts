@@ -9,6 +9,7 @@
 //   optional: &office=ATX (default: only offices with a configured webhook), &limit=200, &days=1
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { SQL_DUE_DATE_CT, centralDateMinus, enrollGraceDays } from '@/lib/arDates';
 import { exclusionFlagStatus } from '@/lib/paidByCheck';
 
 export const dynamic = 'force-dynamic';
@@ -72,7 +73,10 @@ export async function GET(req: NextRequest) {
 
   const officeParam = searchParams.get('office') || undefined;
   const limit = parseInt(searchParams.get('limit') || '200');
-  const days = parseInt(searchParams.get('days') || '1'); // due within the last N days (default: yesterday)
+  const days = parseInt(searchParams.get('days') || '1');
+  // Grace period (default 2): invoices due 12/14 enroll on 12/16. `days` = how many due-dates back from that cutoff.
+  const graceDays = await enrollGraceDays();
+  const enrollCutoff = centralDateMinus(graceDays); // window = the `days` due-dates ending on this Central date
   const singleInvoiceId = searchParams.get('invoiceId') || undefined; // send one specific invoice (bypasses date window)
 
   // Only offices with a configured webhook (optionally narrowed to ?office=).
@@ -104,7 +108,7 @@ export async function GET(req: NextRequest) {
       AND i.office IN (${officeCsv})
       ${singleInvoiceId
         ? `AND i."externalId" = '${singleInvoiceId.replace(/'/g, "")}'`
-        : `AND i.due >= (CURRENT_DATE - INTERVAL '${days} day') AND i.due < CURRENT_DATE`}
+        : `AND ${SQL_DUE_DATE_CT} <= '${enrollCutoff}'::date AND ${SQL_DUE_DATE_CT} > ('${enrollCutoff}'::date - ${days})`}
     ORDER BY i.due ASC
     LIMIT ${limit}
   `) as any[];

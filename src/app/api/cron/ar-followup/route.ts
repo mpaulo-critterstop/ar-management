@@ -3,6 +3,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { SQL_DUE_DATE_CT, centralDateMinus, enrollGraceDays } from '@/lib/arDates';
 import { exclusionFlagStatus } from '@/lib/paidByCheck';
 
 const AR_WEBHOOK = 'https://services.leadconnectorhq.com/hooks/nvZiDkSBMzQZKMaAY2a4/webhook-trigger/804c863a-a07d-4e18-804d-ab399061cdf9';
@@ -31,6 +32,8 @@ export async function GET(req: NextRequest) {
   const officeFilter = office ? `AND i.office = '${office}'` : '';
   const invoiceIdFilter = singleInvoiceId ? `AND i."externalId" = '${singleInvoiceId}'` : '';
 
+  const graceDays = await enrollGraceDays();
+  const enrollCutoff = centralDateMinus(graceDays); // enroll invoices due on/before this Central date
   const invoices = await prisma.$queryRawUnsafe(`
     SELECT i.*, 
       c.name as "customerName", c.phone, c.email, c."serviceAddr", c."externalId" as "customerExternalId", c."paidByCheck" as "custFlagged"
@@ -45,6 +48,8 @@ export async function GET(req: NextRequest) {
            -- excluded ONLY by an AR flag (Paid by Check / Financing / On-going Project): re-checked live below,
            -- so the day the flag is removed in FR they enroll, instead of waiting for the rolling flag sync.
            OR (c."paidByCheck" = true AND c."commercialAccount" = false AND c."masterAccountId" IS NULL AND c."billToAccountId" IS NULL))
+      -- Grace period: due 12/14 is not enrolled until 12/16 (default 2 days, Central dates)
+      AND ${SQL_DUE_DATE_CT} <= '${enrollCutoff}'::date
       ${officeFilter}
       ${invoiceIdFilter}
     ORDER BY i.due ASC

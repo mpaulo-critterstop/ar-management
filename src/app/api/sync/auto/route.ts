@@ -5,6 +5,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { healPlaceholderCustomers } from '@/lib/healPlaceholderCustomers';
 import { prisma } from '@/lib/prisma';
+import { isPastDue } from '@/lib/arDates';
 
 // Pro plan allows up to 800s. DFW's AR sync exceeds the 300s default, which silently killed it
 // (no fieldroutes_auto_DFW log ever written). Raising the ceiling so DFW completes.
@@ -94,7 +95,7 @@ function getDueDate(serviceId: number, invoiceDate: string): Date | null {
 
 function getInvoiceStatus(balance: number, due: Date | null): string {
   if (balance === 0) return 'PAID';
-  if (due && due < new Date()) return 'OVERDUE';
+  if (isPastDue(due)) return 'OVERDUE'; // due date fully ended in Central (was: 6 PM the evening before)
   return 'CURRENT';
 }
 

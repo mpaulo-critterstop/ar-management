@@ -5,6 +5,7 @@
 //   /api/debug/reconcile-invoice?token=critterstop2026&office=CStat&sweep=1           (fix ALL stale-paid)
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { isPastDue } from '@/lib/arDates';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -36,7 +37,7 @@ async function getTickets(ids: string[], key: string, token: string): Promise<an
 
 function statusFor(balance: number, due: Date | null): string {
   if (balance <= 0) return 'PAID';
-  if (due && due < new Date()) return 'OVERDUE';
+  if (isPastDue(due)) return 'OVERDUE';
   return 'CURRENT';
 }
 
