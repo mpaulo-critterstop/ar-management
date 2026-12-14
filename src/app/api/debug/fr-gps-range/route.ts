@@ -69,15 +69,28 @@ export async function GET(req: NextRequest) {
   // Appointments on those routes
   const appts: any[] = []; const places: { label: string; lat: number; lng: number }[] = [];
   if (routes.length) {
-    const as: any = await j(`${FR}/appointment/search?routeIDs=${routes.map(r => r.routeID).join(',')}&dateStart=${start}&dateEnd=${end}&${auth}`);
-    const aIds: any[] = as?.appointmentIDs || [];
+    // Per route (a multi-route search only returned Tuesday's appointments for Amador's week).
+    const aSet = new Set<string>();
+    for (const r of routes) {
+      const d = String(r.date).slice(0, 10);
+      const as: any = await j(`${FR}/appointment/search?routeIDs=${r.routeID}&dateStart=${d}&dateEnd=${d}&${auth}`);
+      (as?.appointmentIDs || []).forEach((x: any) => aSet.add(String(x)));
+      // FR may ignore routeIDs: also take the day's appointments serviced by this employee or a crewmate
+      if (!(as?.appointmentIDs || []).length) {
+        const crew = [String(r.assignedTech), ...r._add];
+        for (const e of crew) { const b: any = await j(`${FR}/appointment/search?servicedBy=${e}&dateStart=${d}&dateEnd=${d}&${auth}`); (b?.appointmentIDs || []).forEach((x: any) => aSet.add(String(x))); }
+      }
+    }
+    const aIds: any[] = [...aSet];
     const list: any[] = [];
     for (let i = 0; i < aIds.length; i += 200) { const g: any = await j(`${FR}/appointment/get?appointmentIDs=${idp(aIds.slice(i, i + 200))}&${auth}`); list.push(...(g?.appointments || [])); }
     const cIds = [...new Set(list.map(a => String(a.customerID)))];
     const cm = new Map<string, any>();
     for (let i = 0; i < cIds.length; i += 200) { const g: any = await j(`${FR}/customer/get?customerIDs=${idp(cIds.slice(i, i + 200))}&${auth}`); (g?.customers || []).forEach((c: any) => cm.set(String(c.customerID), c)); }
+    const routeIdSet = new Set(routes.map(r => String(r.routeID)));
     for (const a of list) {
       const c = cm.get(String(a.customerID));
+      (a as any)._onRoute = routeIdSet.has(String(a.routeID));
       const nm = c ? `${c.fname || ''} ${c.lname || ''}`.trim() || c.companyName : String(a.customerID);
       const clat = Number(c?.lat), clng = Number(c?.lng);
       if (clat) places.push({ label: nm, lat: clat, lng: clng });
@@ -86,7 +99,7 @@ export async function GET(req: NextRequest) {
       appts.push({ date: String(a.date).slice(0, 10), routeID: a.routeID, appointmentID: a.appointmentID, customer: nm, address: c ? `${c.address}, ${c.city}` : null, type: a.type, status: a.status,
         timeIn: to12(hm(a.timeIn)), timeOut: to12(hm(a.timeOut)),
         appCheckIn: to12(hm(pacToCentral(a.checkIn))), appCheckOut: to12(hm(pacToCentral(a.checkOut))),
-        checkInMetersFromHouse: dIn, checkOutMetersFromHouse: dOut, servicedBy: names.get(String(a.servicedBy)) || a.servicedBy });
+        checkInMetersFromHouse: dIn, checkOutMetersFromHouse: dOut, servicedBy: names.get(String(a.servicedBy)) || a.servicedBy, onThisRoute: (a as any)._onRoute });
     }
   }
   const label = (lat: number, lng: number) => {
