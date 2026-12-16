@@ -211,6 +211,7 @@ export function KpiTab() {
                 <option value="abr_tiered">Structure 1 — Booked Revenue Tier (8/10/12%, $80k floor)</option>
                 <option value="abr_adrian">Structure 2 — Booked Revenue Tier (5/7%)</option>
                 <option value="abr_cynthia">Structure 2b — Booked Revenue Tier (5/7%, $15k)</option>
+                <option value="abr_flat7">Structure 4 — Flat 7% of booked revenue</option>
                 <option value="lead_bucket">Structure 3 — Lead buckets (8/10/12/14% by rev/lead)</option>
               </select>
               <button onClick={addPM} style={{ padding: '7px 14px', fontSize: 13, borderRadius: 9, border: '0.5px solid #2A2A30', background: '#1C1C21', color: '#F0EEE8', cursor: 'pointer', fontWeight: 500 }}>
@@ -241,6 +242,7 @@ export function KpiTab() {
                         <option value="abr_tiered">Structure 1 (8/10/12%)</option>
                         <option value="abr_adrian">Structure 2 (5/7%)</option>
                         <option value="abr_cynthia">Structure 2b (5/7%, $15k)</option>
+                        <option value="abr_flat7">Structure 4 (flat 7%)</option>
                         <option value="lead_bucket">Structure 3 (buckets)</option>
                       </select>
                     </td>

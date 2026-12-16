@@ -45,6 +45,11 @@ const METHOD_PRESETS: Record<string, { method: string; tiers: any }> = {
       { upTo: null, rate: 0.07 },
     ] },
   },
+  // Flat 7% of Adjusted Booked Revenue, no floor, no tiers (Jacob Fenton, Dec 2026)
+  abr_flat7: {
+    method: 'abr_flat7',
+    tiers: { floor: 0, breaks: [{ upTo: null, rate: 0.07 }] },
+  },
   // Method 2 — lead-bucket by revenue-per-lead
   lead_bucket: {
     method: 'lead_bucket',
