@@ -104,6 +104,19 @@ export async function PATCH(req: NextRequest) {
     }
     if (!pm) return NextResponse.json({ error: 'PM not found' }, { status: 404 });
 
+    // Set to None: end the current plan. A plan that only started this month (or later) is voided outright
+    // (it never applied); an older plan ends the day before this month, so past months keep it.
+    if (commissionMethod === '' || commissionMethod === 'none') {
+      const eff = effectiveFrom ? new Date(effectiveFrom) : (() => {
+        const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1));
+      })();
+      const currents = await prisma.commissionPlan.findMany({ where: { pmName: pm.name, active: true, effectiveTo: null } });
+      for (const c of currents) {
+        if (c.effectiveFrom >= eff) await prisma.commissionPlan.update({ where: { id: c.id }, data: { active: false } });
+        else await prisma.commissionPlan.update({ where: { id: c.id }, data: { effectiveTo: new Date(eff.getTime() - 1) } });
+      }
+    }
+
     // Change commission structure: supersede any current plan (set effectiveTo) and create a new one.
     // Effective-dated so PAST months still compute on the plan that was active then (like Jared New/Old).
     if (commissionMethod && METHOD_PRESETS[commissionMethod]) {
@@ -118,8 +131,11 @@ export async function PATCH(req: NextRequest) {
         orderBy: { effectiveFrom: 'desc' },
       });
       if (current) {
+        // Keep it ACTIVE with an end date: planFor() only reads active plans, so active:false here used to
+        // wipe the old plan from the months it really covered. Voided only if it never got to apply.
         const closeAt = new Date(eff.getTime() - 1);
-        await prisma.commissionPlan.update({ where: { id: current.id }, data: { effectiveTo: closeAt, active: false } });
+        const neverApplied = current.effectiveFrom >= eff;
+        await prisma.commissionPlan.update({ where: { id: current.id }, data: neverApplied ? { active: false } : { effectiveTo: closeAt } });
       }
       await prisma.commissionPlan.create({
         data: { pmName: pm.name, method: preset.method, tiers: preset.tiers, effectiveFrom: eff, active: true },
