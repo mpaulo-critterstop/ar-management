@@ -46,7 +46,7 @@ async function run(officeName: string, since: string) {
     }
     const mine = subs.filter(x => String(x.officeID) === officeId);
     const annual = (x: any) => Number(x.annualRecurringValue || 0) || (Number(x.recurringCharge || 0) * (Number(x.frequency) > 0 ? 360 / Number(x.frequency) : 0));
-    const recurring = (x: any) => Number(x.frequency || 0) > 0;
+    const recurring = (x: any) => Number(x.frequency || 0) >= 5; // freq 1 = one-time items like WDI reports
     const cancelled = mine.filter(x => day(x.dateCancelled) && day(x.dateCancelled)! >= since);
     const added = mine.filter(x => day(x.dateAdded) && day(x.dateAdded)! >= since);
 
@@ -70,6 +70,39 @@ async function run(officeName: string, since: string) {
     const addedByCust = new Set(added.filter(x => String(x.active) === '1').map(x => String(x.customerID)));
 
     const recC = cancelled.filter(recurring), recA = added.filter(recurring);
+
+    // Were the bulk freezes real, paying customers? For each freeze batch: when those plans were last serviced,
+    // and how much the Hub invoiced those customers in the 6 months before vs after the freeze.
+    const batchKey = (x: any) => {
+      const n = String(x.cxlNotes || '');
+      const m = n.match(/System Generated on (\d{4}-\d{2}-\d{2})/);
+      return m ? `bulk freeze ${m[1]}` : /froze/i.test(n) ? 'manual freeze' : 'cancelled';
+    };
+    const batches: Record<string, any[]> = {};
+    recC.forEach(x => { const k = batchKey(x); (batches[k] = batches[k] || []).push(x); });
+    const freezeCheck: any[] = [];
+    for (const [k, xs] of Object.entries(batches)) {
+      if (xs.length < 20) continue;
+      const lastBy: Record<string, number> = {};
+      xs.forEach(x => { const lc = day(x.lastCompleted); const b = !lc ? 'never' : lc >= '2025-08-01' ? 'Aug 2025 or later' : lc >= '2025-05-01' ? 'May–Jul 2025' : lc >= '2025-01-01' ? 'Jan–Apr 2025' : lc >= '2024-01-01' ? '2024' : 'before 2024'; lastBy[b] = (lastBy[b] || 0) + 1; });
+      const cancelDay = day(xs[0].dateCancelled)!;
+      const t = Date.parse(cancelDay);
+      const ext = [...new Set(xs.map(x => String(x.customerID)))];
+      const custs = await prisma.customer.findMany({ where: { externalId: { in: ext }, office: { equals: officeName, mode: 'insensitive' } }, select: { id: true } });
+      const cid = custs.map(c => c.id);
+      const sumBetween = async (a: number, b: number) => {
+        if (!cid.length) return 0;
+        const r = await prisma.invoice.aggregate({ _sum: { amount: true }, where: { customerId: { in: cid }, date: { gte: new Date(a), lt: new Date(b) } } });
+        return r2(Number(r._sum.amount || 0));
+      };
+      const d180 = 180 * 86400000;
+      freezeCheck.push({
+        batch: k, plans: xs.length, customers: ext.length, annualValueOnPlans: r2(xs.reduce((s, x) => s + annual(x), 0)),
+        lastServiced: lastBy,
+        hubRevenueFromTheseCustomers: k.startsWith('bulk') ? { sixMonthsBefore: await sumBetween(t - d180, t), sixMonthsAfter: await sumBetween(t, t + d180) } : null,
+        sampleReason: String(xs[0].cxlNotes || '').trim().slice(0, 200),
+      });
+    }
     Object.assign(state, {
       running: false, finishedAt: new Date().toISOString(), progress: 'done',
       subscriptionsInOffice: mine.length,
@@ -79,6 +112,7 @@ async function run(officeName: string, since: string) {
         added: { all: added.length, recurring: recA.length, annualValue: r2(recA.reduce((s, x) => s + annual(x), 0)), stillActive: recA.filter(x => String(x.active) === '1').length },
         netRecurringAnnualValue: r2(recA.filter(x => String(x.active) === '1').reduce((s, x) => s + annual(x), 0) - recC.reduce((s, x) => s + annual(x), 0)),
       },
+      freezeCheck,
       cancellationsByMonth: monthly(cancelled, 'dateCancelled'),
       additionsByMonth: monthly(added, 'dateAdded'),
       cancelledByServiceType: tally(recC, x => String(x.serviceType || '')).slice(0, 20),
