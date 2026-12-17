@@ -30,7 +30,12 @@ export async function GET(req: NextRequest) {
       // tickets OF the customer, and tickets BILLED TO the customer
       const own: any = await j(`${FR}/ticket/search?customerIDs=${id}&${dateQ}&${auth}`);
       const billed: any = await j(`${FR}/ticket/search?billToAccountIDs=${id}&${dateQ}&${auth}`);
-      const tIds = [...new Set([...(own?.ticketIDs || []), ...(billed?.ticketIDs || [])].map(String))];
+      // FR silently ignores filters it doesn't support: if billToAccountIDs (or the date filter) was ignored,
+      // that search returns the WHOLE office's tickets. Use a list only if its filter was honored and it's small.
+      const honored = (r: any, key: string) => r?.success !== false && !(r?.ignoredParams || []).some((p: any) => String(p).includes(key));
+      const ownIds: any[] = honored(own, 'customerIDs') ? (own?.ticketIDs || []) : [];
+      const billedIds: any[] = honored(billed, 'billToAccountIDs') && (billed?.ticketIDs || []).length <= 3000 ? (billed?.ticketIDs || []) : [];
+      const tIds = [...new Set([...ownIds, ...billedIds].map(String))].map(Number).sort((a, b) => b - a).slice(0, 2000).map(String);
       const tickets: any[] = [];
       for (let i = 0; i < tIds.length; i += 200) { const g: any = await j(`${FR}/ticket/get?ticketIDs=${idp(tIds.slice(i, i + 200))}&${auth}`); tickets.push(...(g?.tickets || [])); }
       const inRange = tickets.filter(t => { const d = String(t.invoiceDate || t.dateCreated).slice(0, 10); return d >= start && d <= end; });
@@ -46,6 +51,7 @@ export async function GET(req: NextRequest) {
         id, foundInOffice: office, name: `${c.fname || ''} ${c.lname || ''}`.trim() || c.companyName, companyName: c.companyName,
         officeID: c.officeID, billToAccountID: c.billToAccountID, masterAccount: c.masterAccount, status: c.status, dateAdded: c.dateAdded, dateCancelled: c.dateCancelled,
         searchIgnoredParams: { own: own?.ignoredParams ?? null, billedTo: billed?.ignoredParams ?? null },
+        searchCounts: { own: (own?.ticketIDs || []).length, billedTo: (billed?.ticketIDs || []).length, used: tIds.length },
         ticketsInRange: inRange.length, totalInRange: Math.round(inRange.reduce((s, t) => s + Number(t.total || 0), 0) * 100) / 100,
         byMonth: Object.fromEntries(Object.entries(byMonth).sort()),
         sampleTickets: inRange.slice(0, 8).map(t => ({ ticketID: t.ticketID, customerID: t.customerID, billToAccountID: t.billToAccountID, officeID: t.officeID, invoiceDate: t.invoiceDate, total: t.total, balance: t.balance })),
