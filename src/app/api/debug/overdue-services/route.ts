@@ -35,10 +35,16 @@ export async function GET(req: NextRequest) {
   const officeId = String(cfg.officeId);
   const today = new Date().toISOString().slice(0, 10);
 
-  const s: any = await j(`${FR}/subscription/search?officeIDs=${officeId}&${auth}`);
+  // Active plans only (the office holds ~17k subscriptions, mostly old inactive ones), plus a separate
+  // date-filtered search for plans cancelled since the cutoff.
+  const s: any = await j(`${FR}/subscription/search?officeIDs=${officeId}&active=1&${auth}`);
   const ids: any[] = s?.subscriptionIDs || [];
-  if ((s?.ignoredParams || []).length || ids.length > 12000) return NextResponse.json({ error: 'FR did not narrow the search', ignoredParams: s?.ignoredParams, count: ids.length });
-  const subs = (await getAll('subscription', 'subscriptionIDs', ids, auth, 'subscriptions')).filter(x => String(x.officeID) === officeId);
+  if ((s?.ignoredParams || []).length || ids.length > 6000) return NextResponse.json({ error: 'FR did not narrow the active search', ignoredParams: s?.ignoredParams, count: ids.length });
+  const cq = encodeURIComponent(JSON.stringify({ operator: '>=', value: cancelledSince + ' 00:00:00' }));
+  const cs: any = await j(`${FR}/subscription/search?officeIDs=${officeId}&active=0&dateCancelled=${cq}&${auth}`);
+  const cIds: any[] = !(cs?.ignoredParams || []).length && (cs?.subscriptionIDs || []).length <= 4000 ? (cs?.subscriptionIDs || []) : [];
+  const cancelNote = (cs?.ignoredParams || []).length ? `cancellation search ignored ${cs.ignoredParams.join(', ')}` : (cs?.subscriptionIDs || []).length > 4000 ? `cancellation search returned ${(cs?.subscriptionIDs || []).length} (not narrowed); skipped` : null;
+  const subs = (await getAll('subscription', 'subscriptionIDs', [...new Set([...ids, ...cIds].map(String))], auth, 'subscriptions')).filter(x => String(x.officeID) === officeId);
 
   const custIds = [...new Set(subs.map(x => String(x.customerID)))];
   const custs = await getAll('customer', 'customerIDs', custIds, auth, 'customers');
@@ -90,7 +96,7 @@ export async function GET(req: NextRequest) {
       byFrequency: Object.fromEntries([...new Set(overdue.map(r => r.frequencyDays))].sort((a, b) => a - b).map(f => [`${f} days`, overdue.filter(r => r.frequencyDays === f).length])),
       byLastCompletedMonth: Object.fromEntries(Object.entries(overdue.reduce((m: any, r) => { const k = (r.lastCompleted || 'never').slice(0, 7); m[k] = (m[k] || 0) + 1; return m; }, {})).sort()),
     },
-    cancelledSince: { since: cancelledSince, count: cancelled.length, byMonth: Object.fromEntries(Object.entries(cancelByMonth).sort()) },
+    cancelledSince: { since: cancelledSince, count: cancelled.length, recurringOnly: cancelled.filter(x => Number(x.frequency || 0) > 0).length, byMonth: Object.fromEntries(Object.entries(cancelByMonth).sort()), note: cancelNote },
     top50MostLate: overdue.slice(0, 50),
     csv: `/api/debug/overdue-services?token=critterstop2026&office=${officeName}&format=csv`,
     sampleSubscriptionFields: subs[0] ? Object.keys(subs[0]) : null,
