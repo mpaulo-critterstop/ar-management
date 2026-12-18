@@ -124,8 +124,8 @@ export async function GET(req: NextRequest) {
     const segs: any[] = [];
     for (const p of dp) {
       const last = segs[segs.length - 1];
-      if (last && hav(last.lat, last.lng, p.lat, p.lng) <= 150) { last.to = p.c; last.points++; }
-      else segs.push({ from: p.c, to: p.c, lat: p.lat, lng: p.lng, points: 1 });
+      if (last && hav(last.lat, last.lng, p.lat, p.lng) <= 150) { last.to = p.c; last.points++; last.times.push(p.c); }
+      else segs.push({ from: p.c, to: p.c, lat: p.lat, lng: p.lng, points: 1, times: [p.c] });
     }
     const dayRoutes = routes.filter(r => String(r.date).slice(0, 10) === day);
     return {
@@ -133,7 +133,7 @@ export async function GET(req: NextRequest) {
       routes: dayRoutes.map(r => ({ routeID: r.routeID, title: r.title, role: String(r.assignedTech) === emp ? 'assigned tech' : 'additional tech', assignedTech: names.get(String(r.assignedTech)) || r.assignedTech, crew: r._add.map((x: string) => names.get(x) || x) })),
       appointments: appts.filter(a => a.date === day).map(({ date, ...a }) => a),
       gpsPoints: dp.length, firstPoint: to12(hm(dp[0]?.c || null)), lastPoint: to12(hm(dp[dp.length - 1]?.c || null)),
-      gps: segs.map(s => ({ from: to12(hm(s.from)), to: to12(hm(s.to)), at: label(s.lat, s.lng), points: s.points })),
+      gps: segs.map(s => ({ from: to12(hm(s.from)), to: to12(hm(s.to)), at: label(s.lat, s.lng), points: s.points, ...(s.points > 1 ? { pointTimes: s.times.map((t: string) => to12(hm(t))) } : {}) })),
     };
   });
 
