@@ -77,7 +77,10 @@ export async function GET(req: NextRequest) {
   const locationUuid = uuidOf(d.company_location_uuid, d.company_location?.uuid, d.location?.uuid, d.customer?.company_location_uuid);
   const customerUuid = uuidOf(d.customer_uuid, d.customer?.uuid);
   const addressUuid = uuidOf(d.customer_address_uuid, d.customer_address?.uuid, d.address?.uuid);
-  const planUuids: string[] = (d.service_plans || []).map((p: any) => p.uuid).filter(Boolean);
+  // Detail payload uses proposal_service_plans; fall back to proposal_values.servicePlansOrder.
+  const psp: any[] = d.proposal_service_plans || d.service_plans || [];
+  let planUuids: string[] = psp.map((p: any) => p.service_plan_uuid || p.service_plan?.uuid || p.uuid).filter((u: any) => typeof u === 'string' && u.length === 36);
+  if (!planUuids.length) planUuids = Array.isArray(pv.servicePlansOrder) ? pv.servicePlansOrder : [];
   const tagUuids: string[] = (d.tags || []).map((t: any) => t.uuid).filter(Boolean);
 
   // Other keys in proposal_values (this is where "optional" items are likely kept)
@@ -99,7 +102,8 @@ export async function GET(req: NextRequest) {
     topLevelKeys: Object.keys(d),
     proposalTemplate: { uuid: templateUuid, name: templateUuid ? names[templateUuid] || d.proposal_template_title : null },
     companyLocationUuid: locationUuid,
-    customer: { uuid: customerUuid, name: d.customer_account_name || d.customer?.name },
+    customer: { uuid: customerUuid, name: d.customer_account_name || d.customer?.name || [d.customer?.first_name, d.customer?.last_name].filter(Boolean).join(' ') || d.customer?.company_name },
+    proposalServicePlansSample: psp.slice(0, 2).map((p: any) => Object.fromEntries(Object.entries(p).filter(([, v]) => typeof v !== 'object' || v === null))),
     customerAddressUuid: addressUuid,
     servicePlans: planUuids.map(u => ({ uuid: u, name: names[u] })),
     tags: tagUuids.map(u => ({ uuid: u, name: names[u] })),
