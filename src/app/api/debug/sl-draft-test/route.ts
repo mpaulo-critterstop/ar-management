@@ -22,9 +22,40 @@ export async function GET(req: NextRequest) {
   if (sp.get('token') !== 'critterstop2026') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const KEY = process.env.SMARTERLAUNCH_API_KEY;
   if (!KEY) return NextResponse.json({ error: 'SMARTERLAUNCH_API_KEY not set' }, { status: 400 });
-  const uuid = sp.get('uuid');
-  if (!uuid) return NextResponse.json({ error: 'pass &uuid=<an existing proposal uuid> (ideally one with optional items)' });
   const h = { 'X-API-Key': KEY, Accept: 'application/json', 'Content-Type': 'application/json' };
+
+  // &list=1: recent proposals with their real UUIDs (SL needs a date range or a customer to list proposals).
+  if (sp.get('list') === '1') {
+    const days = Number(sp.get('days') || 7);
+    const end = new Date(), start = new Date(Date.now() - days * 86400000);
+    const ymd = (d: Date) => d.toISOString().slice(0, 10);
+    const tries = [
+      `start_date=${ymd(start)}&end_date=${ymd(end)}`,
+      `date_from=${ymd(start)}&date_to=${ymd(end)}`,
+      `from=${ymd(start)}&to=${ymd(end)}`,
+      `created_from=${ymd(start)}&created_to=${ymd(end)}`,
+      `date_range[start]=${ymd(start)}&date_range[end]=${ymd(end)}`,
+    ];
+    const cust = sp.get('customer_uuid');
+    const attempts: any[] = [];
+    for (const q of cust ? [`customer_uuid=${cust}`] : tries) {
+      const lr = await fetch(`${SL}/proposals?${q}&page_size=100`, { headers: h });
+      const lj: any = await lr.json().catch(() => null);
+      if (lr.ok && Array.isArray(lj?.data)) {
+        return NextResponse.json({
+          query: q, count: lj.data.length,
+          proposals: lj.data.map((p: any) => ({ uuid: p.uuid, title: p.title, customer: p.customer_account_name || p.customer?.name, template: p.proposal_template_title || p.proposal_template?.title, status: p.status?.name || p.status?.status_code, created: p.created_at })),
+        });
+      }
+      attempts.push({ q, status: lr.status, msg: lj?.msg || lj?.message || lj });
+    }
+    return NextResponse.json({ error: 'could not list proposals', attempts });
+  }
+
+  // Accept a pasted SL link too: take the first 36-char UUID in it.
+  const raw = sp.get('uuid') || '';
+  const uuid = (raw.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) || [raw])[0];
+  if (!uuid) return NextResponse.json({ error: 'pass &uuid=<proposal uuid or SL link>, or &list=1 to find one' });
 
   const r = await fetch(`${SL}/proposals/${uuid}`, { headers: h });
   const j: any = await r.json().catch(() => null);
