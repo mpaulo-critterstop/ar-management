@@ -333,20 +333,6 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
             <button onClick={() => setCustom(s => [...s, { name: '', price: '' }])} style={{ ...btn, borderStyle: 'dashed', background: 'transparent', color: cc.ink2 }}>+ Add custom item</button>
           </section>
 
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <label htmlFor="notes" style={{ fontSize: 14, fontWeight: 700 }}>Notes for this estimate</label>
-            <textarea id="notes" rows={4} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Type or tap the keyboard mic to dictate…"
-              style={{ borderRadius: 10, border: `1px solid ${cc.line2}`, background: cc.panel2, color: cc.ink, padding: '10px 12px', fontSize: 15, lineHeight: 1.45, resize: 'vertical' }} />
-            <button onClick={readNotes} disabled={!notes.trim() || !tpl || reading} style={{ ...btn, opacity: !notes.trim() || !tpl ? 0.5 : 1 }}>{reading ? 'Claude is reading…' : 'Have Claude read my notes'}</button>
-          </section>
-
-          {claude ? <div style={{ background: cc.amberbg, border: '1px solid #5a4520', borderRadius: 12, padding: '12px 14px', fontSize: 13, lineHeight: 1.45, display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={{ fontWeight: 700, color: cc.amber }}>Claude read your notes</span>
-            {claude.error ? <span>{claude.error}</span> : null}
-            {(claude.matches || []).map((m: any, i: number) => <span key={'m' + i}>✓ "{m.phrase}" → {nameOf(m.uuid)}{m.qty ? `: ${m.qty}` : ''}{m.option ? ' (Option)' : ''}</span>)}
-            {(claude.unmatched || []).map((u: any, i: number) => <span key={'u' + i}>⚠ "{u.phrase}": {u.reason || 'not in the template'}. Added to your review list, no price guessed.</span>)}
-          </div> : null}
-
           <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontWeight: 700 }}>Prepared by
             <select value={prepBy} onChange={e => setPrepBy(e.target.value)} style={{ ...btn, fontWeight: 500 }}>
               <option value="">{slUsers.length ? 'Pick the PM…' : 'Loading SmarterLaunch users…'}</option>
