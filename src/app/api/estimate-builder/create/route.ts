@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
       proposalUuid = j?.data?.uuid || j?.uuid || null;
       if (!proposalUuid) return NextResponse.json({ error: 'SmarterLaunch did not return the new proposal', sl: j }, { status: 502 });
     }
-    const urlTpl = (await getSetting<string>('sl_app_proposal_url')) || 'https://app.smarterlaunch.com/proposals/{uuid}';
+    const urlTpl = (await getSetting<string>('sl_app_proposal_url')) || 'https://app.smarterlaunch.com/dashboard/proposals/{uuid}/edit';
     const url = urlTpl.replace('{uuid}', proposalUuid);
     const record = {
       proposalUuid, url, templateUuid: tpl.uuid, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
