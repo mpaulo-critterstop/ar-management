@@ -137,6 +137,8 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
   }
   // 2) a reference proposal built from this template (its proposal_template_data carries the plans).
   //    None registered yet: look for a recent proposal made from this template and remember it.
+  // A saved reference equal to the template's own UUID (pasted by mistake) is not a proposal: drop it.
+  if ((await getSetting<string>(`eb_tpl_ref_${tplUuid}`)) === tplUuid) await prisma.appSetting.delete({ where: { key: `eb_tpl_ref_${tplUuid}` } }).catch(() => null);
   if (!tpl && !(await getSetting<string>(`eb_tpl_ref_${tplUuid}`))) {
     const found = await findProposalOfTemplate(tplUuid, errors);
     if (found) await setSetting(`eb_tpl_ref_${tplUuid}`, found);
@@ -144,7 +146,12 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
   if (!tpl) {
     const ref = await getSetting<string>(`eb_tpl_ref_${tplUuid}`);
     if (ref) {
-      const j = await sl('GET', `/proposals/${ref}`);
+      let j: any;
+      try { j = await sl('GET', `/proposals/${ref}`); }
+      catch (e: any) {
+        if (e?.status === 404) { await prisma.appSetting.delete({ where: { key: `eb_tpl_ref_${tplUuid}` } }).catch(() => null); throw new Error(`The saved reference ${ref} is not a proposal (deleted it). Paste a PROPOSAL UUID made from this template, not the template's UUID.`); }
+        throw e;
+      }
       const d = j?.data || {};
       const ptd = asObj(d.proposal_template_data) || {};
       const pv = d.latest_version?.proposal_values || {};
