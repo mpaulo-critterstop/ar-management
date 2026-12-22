@@ -167,28 +167,48 @@ export async function listTemplates(): Promise<{ uuid: string; name: string }[]>
 // ---------- customer match (FieldRoutes ID -> SL customer + address) ----------
 export type SlCustomerMatch = { customerUuid: string; addressUuid: string | null; locationUuid: string | null; name: string; how: string };
 
-export async function findSlCustomer(frCustomerId: string, name: string, address?: string): Promise<{ match: SlCustomerMatch | null; tried: string[] }> {
+export async function findSlCustomer(frCustomerId: string, name: string, address?: string): Promise<{ match: SlCustomerMatch | null; tried: string[]; sample?: string[] | null }> {
   const cacheKey = `eb_slcust_${frCustomerId}`;
   const cached = await getSetting<SlCustomerMatch>(cacheKey);
   if (cached?.customerUuid) return { match: cached, tried: ['cache'] };
   const tried: string[] = [];
-  const frOf = (c: any) => String(c?.integrations?.pest_routes?.identifier ?? c?.integrations?.fieldroutes?.identifier ?? c?.external_id ?? '');
+  // Does this SL customer carry the FieldRoutes ID anywhere (integrations / external ids, any nesting)?
+  const hasFr = (c: any): boolean => {
+    let hit = false;
+    (function walk(o: any, k: string) {
+      if (hit || o == null) return;
+      if (typeof o !== 'object') { if (String(o) === String(frCustomerId) && /ident|extern|pest|field|route|integration|crm|source/i.test(k)) hit = true; return; }
+      for (const [kk, v] of Object.entries(o)) walk(v, `${k}.${kk}`);
+    })(c, '');
+    return hit;
+  };
+  const norm = (x: any) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const nameOf = (c: any) => c?.account_name || c?.name || [c?.first_name, c?.last_name].filter(Boolean).join(' ') || c?.company_name || '';
   const queries = [
     `/customers?search=${encodeURIComponent(frCustomerId)}`,
     `/customers?search=${encodeURIComponent(name)}`,
     address ? `/customers?search=${encodeURIComponent(address)}` : '',
   ].filter(Boolean);
   let found: any = null, how = '';
+  let sample: string[] | null = null;
   for (const q of queries) {
     try {
       const j = await sl('GET', q);
       const list: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
       tried.push(`${q.split('?')[1]} → ${list.length}`);
-      const byFr = list.find(c => frOf(c) === String(frCustomerId));
+      if (list[0] && !sample) sample = Object.keys(list[0]).slice(0, 40);
+      const byFr = list.find(hasFr);
       if (byFr) { found = byFr; how = 'FieldRoutes ID'; break; }
+      // A search by the FR ID that returns exactly one customer with the same name is the same customer.
+      if (q.includes(encodeURIComponent(frCustomerId)) && list.length === 1 && name && norm(nameOf(list[0])).includes(norm(name).slice(0, 6))) {
+        found = list[0]; how = 'FieldRoutes ID search + name'; break;
+      }
+      // One exact name match among the results
+      const byName = list.filter(c => name && norm(nameOf(c)) === norm(name));
+      if (byName.length === 1 && !q.includes(encodeURIComponent(frCustomerId))) { found = byName[0]; how = 'name'; break; }
     } catch (e: any) { tried.push(`${q.split('?')[1]} → ${e?.status || 'error'}`); if (e?.status === 429) throw e; }
   }
-  if (!found) return { match: null, tried };
+  if (!found) return { match: null, tried, sample };
   // Detail for the address + location
   let det: any = found;
   try { det = (await sl('GET', `/customers/${found.uuid}`))?.data || found; } catch { /* use list row */ }
@@ -198,7 +218,7 @@ export async function findSlCustomer(frCustomerId: string, name: string, address
     customerUuid: found.uuid,
     addressUuid: addr?.uuid || det.customer_address?.uuid || det.primary_address?.uuid || null,
     locationUuid: det.company_location?.uuid || det.company_location_uuid || null,
-    name: det.account_name || det.name || [det.first_name, det.last_name].filter(Boolean).join(' ') || name,
+    name: nameOf(det) || name,
     how,
   };
   await setSetting(cacheKey, match);

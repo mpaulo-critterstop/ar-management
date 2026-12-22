@@ -209,7 +209,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
         {isLead ? <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
           <input placeholder="Or paste their SL customer UUID" value={custInput} onChange={e => setCustInput(e.target.value)} style={{ ...btn, flex: '1 1 280px', fontWeight: 400 }} />
           <button style={btn} onClick={setCust}>Link</button></div> : null}
-        {match.tried ? <div style={{ fontSize: 12, color: cc.muted, marginTop: 6 }}>Searched: {match.tried.join(' · ')}</div> : null}
+        {match.tried ? <div style={{ fontSize: 12, color: cc.muted, marginTop: 6 }}>Searched: {match.tried.join(' · ')}{isLead && match.sample ? ` · fields: ${match.sample.join(', ')}` : ''}</div> : null}
       </Note> : null}
 
       {tplErr ? <Note tone="red">
