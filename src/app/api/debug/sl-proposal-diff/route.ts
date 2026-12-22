@@ -25,6 +25,19 @@ export async function GET(req: NextRequest) {
   if (!uuid) return NextResponse.json({ error: 'pass &uuid=<proposal uuid or SL link>' });
   const d = (await sl('GET', `/proposals/${uuid}`))?.data;
   if (!d) return NextResponse.json({ error: 'proposal not found' });
+  // &settings=1: show every settings object on the proposal (where toggles like "Allow customer to toggle pricing options" live)
+  if (sp.get('settings') === '1') {
+    const parse = (v: any) => { if (typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } } return v; };
+    const strip = (o: any) => { const x = { ...(parse(o) || {}) }; delete x.pricing_table; return x; };
+    const ptd = parse(d.proposal_template_data) || {};
+    return NextResponse.json({
+      versionSettings: strip(d.latest_version?.settings),
+      templateSettings: strip(ptd.settings),
+      reportSettings: d.report_settings,
+      metadata: d.metadata,
+      versionKeys: Object.keys(d.latest_version || {}),
+    });
+  }
   const now = flatten(d);
   for (const k of Object.keys(now)) if (/updated_at|created_at|sent_at|_at$/.test(k)) delete now[k];
   const key = `debug_sl_snap_${uuid}`;
