@@ -200,12 +200,21 @@ const SEED: TplEntry[] = [{ uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 
 export async function listTemplates(): Promise<(TplEntry & { office: string | null })[]> {
   const saved = (await getSetting<TplEntry[]>('eb_templates')) || SEED;
   const out = new Map(saved.map(t => [t.uuid, t]));
-  const log = (await getSetting<any[]>('sl_webhook_events')) || [];
+  // Once an admin has curated the list, it's the only source (no templates picked up from the webhook log)
+  const curated = !!(await getSetting<boolean>('eb_templates_curated'));
+  const log = curated ? [] : (await getSetting<any[]>('sl_webhook_events')) || [];
   for (const e of log) {
     const pt = e?.raw?.proposal?.proposal_template;
     if (isUuid(pt?.uuid) && pt?.title && !out.has(pt.uuid)) out.set(pt.uuid, { uuid: pt.uuid, name: String(pt.title).replace(/^Critter Stop\s*-\s*/i, '').trim() });
   }
   return [...out.values()].map(t => ({ ...t, office: officeOfTemplate(t) }));
+}
+export async function resetTemplates() {
+  await setSetting('eb_templates', [
+    { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
+    { uuid: 'f6844e3b-200d-4d7e-be18-c3de259abfea', name: 'The Forever Home Protection' },
+  ]);
+  await setSetting('eb_templates_curated', true);
 }
 export async function addTemplate(uuid: string, name: string, office?: string | null) {
   const saved = (await getSetting<TplEntry[]>('eb_templates')) || SEED;
