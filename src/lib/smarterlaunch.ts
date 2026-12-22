@@ -366,3 +366,29 @@ export async function slUserFor(pmName: string): Promise<{ uuid: string | null; 
   await setSetting('eb_sl_users', map);
   return { uuid: u, tried };
 }
+
+/** All SmarterLaunch users we know (name -> uuid), learned from accepted proposals the webhook saved. Rescans daily. */
+export async function knownSlUsers(): Promise<{ name: string; uuid: string }[]> {
+  let map = (await getSetting<Record<string, string>>('eb_sl_users')) || {};
+  const last = (await getSetting<number>('eb_sl_users_scanned_at')) || 0;
+  if (Date.now() - Number(last) > 24 * 3600_000) {
+    const saved = await prisma.appSetting.findMany({ where: { key: { startsWith: 'excl_estimate:' } }, orderBy: { updatedAt: 'desc' }, take: 60 }).catch(() => []);
+    const seenPm = new Set<string>();
+    for (const row of saved) {
+      let rec: any; try { rec = JSON.parse(row.value); } catch { continue; }
+      const pmKey = String(rec?.pm || '').toLowerCase();
+      if (!rec?.proposalUuid || (pmKey && seenPm.has(pmKey))) continue; // one proposal per PM is enough
+      try {
+        const d = (await sl('GET', `/proposals/${rec.proposalUuid}`))?.data;
+        if (d?.user?.uuid && userName(d.user)) map[userName(d.user).toLowerCase()] = d.user.uuid;
+        if (pmKey) seenPm.add(pmKey);
+      } catch (e: any) { if (e?.status === 429) break; }
+    }
+    await setSetting('eb_sl_users', map);
+    await setSetting('eb_sl_users_scanned_at', Date.now());
+  }
+  const manual = (await getSetting<Record<string, string>>('eb_sl_users_manual')) || {};
+  map = { ...map, ...manual };
+  const title = (n: string) => n.replace(/\b\w/g, c => c.toUpperCase());
+  return Object.entries(map).map(([name, uuid]) => ({ name: title(name), uuid })).sort((a, b) => a.name.localeCompare(b.name));
+}

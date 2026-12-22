@@ -118,11 +118,19 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
   const [err, setErr] = useState('');
   const [refInput, setRefInput] = useState('');
   const [custInput, setCustInput] = useState('');
+  const [slUsers, setSlUsers] = useState<{ name: string; uuid: string }[]>([]);
+  const [prepBy, setPrepBy] = useState('');
 
   useEffect(() => {
     fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => { setTemplates(d.templates || []); if (d.templates?.[0]) setTplUuid(d.templates[0].uuid); });
     fetch(`/api/estimate-builder/customer?fr=${appt.frCustomerId}&name=${encodeURIComponent(appt.name)}&address=${encodeURIComponent(appt.address.split(',')[0] || '')}`)
       .then(r => r.json()).then(d => setMatch(d)).catch(() => setMatch({ error: 'lookup failed' }));
+    fetch('/api/estimate-builder/sl-users').then(r => r.json()).then(d => {
+      const us = d.users || []; setSlUsers(us);
+      const pmL = String(appt.pm || '').toLowerCase(), last = pmL.split(/\s+/).pop() || '~';
+      const hit = us.find((u: any) => u.name.toLowerCase() === pmL) || us.find((u: any) => u.name.toLowerCase().endsWith(' ' + last));
+      if (hit) setPrepBy(hit.uuid);
+    }).catch(() => null);
   }, [appt.frCustomerId]);
 
   const loadTpl = (ref?: string) => {
@@ -171,7 +179,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
       const vals: Record<string, any> = {};
       for (const it of allItems) if (!it.isGuarantee) vals[it.uuid] = values[it.uuid];
       const r = await fetch('/api/estimate-builder/create', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, pm: appt.pm, frCustomerId: appt.frCustomerId, customerName: appt.name,
+        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, pm: appt.pm, preparedByUuid: prepBy, frCustomerId: appt.frCustomerId, customerName: appt.name,
           templateUuid: tplUuid, values: vals, options: [...options], custom: custom.filter(c => c.name), notes, review,
           elapsedSec: Math.round((Date.now() - started.current) / 1000), newDraft }) });
       const d = await r.json();
@@ -290,8 +298,15 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
             {(claude.unmatched || []).map((u: any, i: number) => <span key={'u' + i}>⚠ "{u.phrase}": {u.reason || 'not in the template'}. Added to your review list, no price guessed.</span>)}
           </div> : null}
 
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontWeight: 700 }}>Prepared by
+            <select value={prepBy} onChange={e => setPrepBy(e.target.value)} style={{ ...btn, fontWeight: 500 }}>
+              <option value="">{slUsers.length ? 'Pick the PM…' : 'Loading SmarterLaunch users…'}</option>
+              {slUsers.map(u => <option key={u.uuid} value={u.uuid}>{u.name}</option>)}
+            </select>
+            <span style={{ fontSize: 12, color: cc.muted, fontWeight: 400 }}>SmarterLaunch requires this, and it's who gets credit for the proposal.</span>
+          </label>
           {err ? <Note tone="red">{err}</Note> : null}
-          <button onClick={() => create(false)} disabled={busy || !tpl || !match?.match} style={{ ...primary, minHeight: 56, fontSize: 17, opacity: busy || !tpl || !match?.match ? 0.5 : 1 }}>
+          <button onClick={() => create(false)} disabled={busy || !tpl || !match?.match || !prepBy} style={{ ...primary, minHeight: 56, fontSize: 17, opacity: busy || !tpl || !match?.match || !prepBy ? 0.5 : 1 }}>
             {busy ? 'Creating draft…' : appt.draft ? 'Update draft in SmarterLaunch' : 'Create draft in SmarterLaunch'}</button>
           {appt.draft ? <button onClick={() => create(true)} disabled={busy} style={{ ...btn, fontSize: 13 }}>Create a second, separate draft</button> : null}
         </aside>

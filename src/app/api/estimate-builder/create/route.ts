@@ -4,7 +4,7 @@
 //          options: [groupUuid], custom: [{name, price}], notes, review: [text], elapsedSec, newDraft? }
 import { NextRequest, NextResponse } from 'next/server';
 import { guardModule } from '@/lib/guard';
-import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor } from '@/lib/smarterlaunch';
+import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor, knownSlUsers } from '@/lib/smarterlaunch';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
@@ -26,7 +26,11 @@ export async function POST(req: NextRequest) {
     // "Prepared by" — SL requires a user on API-created proposals, and it's who gets PM credit.
     const pmName = String(b.pm || gate.user.pmName || '').trim();
     const manualUser = (await getSetting<Record<string, string>>('eb_sl_users_manual')) || {};
-    const prep = manualUser[pmName.toLowerCase()] ? { uuid: manualUser[pmName.toLowerCase()], tried: ['set by hand'] } : await slUserFor(pmName);
+    const known = await knownSlUsers();
+    const picked = known.find(u => u.uuid === b.preparedByUuid);
+    const prep = picked ? { uuid: picked.uuid, tried: ['picked'] }
+      : manualUser[pmName.toLowerCase()] ? { uuid: manualUser[pmName.toLowerCase()], tried: ['set by hand'] } : await slUserFor(pmName);
+    const preparedByName = picked?.name || pmName;
     if (!prep.uuid) return NextResponse.json({ error: `Couldn't find ${pmName || 'this PM'} as a SmarterLaunch user (needed for "Prepared by"). Searched: ${prep.tried.join(' · ')}`, code: 'NO_SL_USER', pm: pmName }, { status: 400 });
     const locationUuid = match.locationUuid || tpl.companyLocationUuid || (await getSetting<string>(`sl_location_${b.office}`));
     if (!locationUuid) return NextResponse.json({ error: `No SmarterLaunch location for ${b.office}. An admin must set sl_location_${b.office}.` }, { status: 400 });
@@ -94,7 +98,7 @@ export async function POST(req: NextRequest) {
     const url = urlTpl.replace('{uuid}', proposalUuid);
     const record = {
       proposalUuid, url, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
-      frCustomerId: String(b.frCustomerId), template: tpl.name, preparedBy: pmName, items: sentItems.length, options: optionNames.length,
+      frCustomerId: String(b.frCustomerId), template: tpl.name, preparedBy: preparedByName, items: sentItems.length, options: optionNames.length,
       custom: custom.length, elapsedSec: Number(b.elapsedSec) || null, action,
     };
     await setSetting(`eb_draft_${apptId}`, record);
