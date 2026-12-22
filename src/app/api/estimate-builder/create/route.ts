@@ -4,7 +4,7 @@
 //          options: [groupUuid], custom: [{name, price}], notes, review: [text], elapsedSec, newDraft? }
 import { NextRequest, NextResponse } from 'next/server';
 import { guardModule } from '@/lib/guard';
-import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting } from '@/lib/smarterlaunch';
+import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor } from '@/lib/smarterlaunch';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
@@ -23,6 +23,11 @@ export async function POST(req: NextRequest) {
 
     const { match } = await findSlCustomer(String(b.frCustomerId), String(b.customerName || ''));
     if (!match) return NextResponse.json({ error: 'This customer was not found in SmarterLaunch. Create them in SL (or sync from FieldRoutes), then try again.', code: 'NO_SL_CUSTOMER' }, { status: 404 });
+    // "Prepared by" — SL requires a user on API-created proposals, and it's who gets PM credit.
+    const pmName = String(b.pm || gate.user.pmName || '').trim();
+    const manualUser = (await getSetting<Record<string, string>>('eb_sl_users_manual')) || {};
+    const prep = manualUser[pmName.toLowerCase()] ? { uuid: manualUser[pmName.toLowerCase()], tried: ['set by hand'] } : await slUserFor(pmName);
+    if (!prep.uuid) return NextResponse.json({ error: `Couldn't find ${pmName || 'this PM'} as a SmarterLaunch user (needed for "Prepared by"). Searched: ${prep.tried.join(' · ')}`, code: 'NO_SL_USER', pm: pmName }, { status: 400 });
     const locationUuid = match.locationUuid || tpl.companyLocationUuid || (await getSetting<string>(`sl_location_${b.office}`));
     if (!locationUuid) return NextResponse.json({ error: `No SmarterLaunch location for ${b.office}. An admin must set sl_location_${b.office}.` }, { status: 400 });
 
@@ -73,6 +78,7 @@ export async function POST(req: NextRequest) {
         company_location_uuid: locationUuid,
         customer_uuid: match.customerUuid,
         ...(match.addressUuid ? { customer_address_uuid: match.addressUuid } : {}),
+        user_uuid: prep.uuid,
         proposal_template_uuid: tpl.uuid,
         service_plan_uuids: tpl.planUuids,
         status_uuid: '',
@@ -88,7 +94,7 @@ export async function POST(req: NextRequest) {
     const url = urlTpl.replace('{uuid}', proposalUuid);
     const record = {
       proposalUuid, url, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
-      frCustomerId: String(b.frCustomerId), template: tpl.name, items: sentItems.length, options: optionNames.length,
+      frCustomerId: String(b.frCustomerId), template: tpl.name, preparedBy: pmName, items: sentItems.length, options: optionNames.length,
       custom: custom.length, elapsedSec: Number(b.elapsedSec) || null, action,
     };
     await setSetting(`eb_draft_${apptId}`, record);

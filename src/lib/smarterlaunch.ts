@@ -112,7 +112,7 @@ export function parseTemplate(root: any, tplUuid: string, tplName: string, sourc
 
 /** Build the template structure. Tries the template endpoint, then a registered reference proposal of that template. Cached 12 h. */
 export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; refProposal?: string } = {}): Promise<SlTemplate> {
-  const cacheKey = `eb_tpl_cache_${tplUuid}`;
+  const cacheKey = `eb_tpl_cache_v2_${tplUuid}`;
   if (opts.refProposal && opts.refProposal !== tplUuid) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
   if (opts.refProposal === tplUuid) opts.refresh = true;
   if (!opts.refresh && !opts.refProposal) {
@@ -161,6 +161,10 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
       let t = parseTemplate({ ptd, plans: d.proposal_service_plans }, tplUuid, d.proposal_template?.title || ptd.title || 'Template', `reference proposal ${ref}`, tplDefaults, Array.isArray(order) ? order : []);
       if (!t.plans.length) t = parseFromReference(d, ptd, pv, tplUuid, `reference proposal ${ref}`, Array.isArray(order) ? order : []);
       t.companyLocationUuid = d.company_location?.uuid || null;
+      const pspUuids = (d.proposal_service_plans || []).map((p: any) => p.service_plan_uuid || p.service_plan?.uuid).filter(isUuid);
+      if (pspUuids.length) t.planUuids = pspUuids;
+      // Remember who prepared it (name -> SL user) for "Prepared by" lookups
+      if (d.user?.uuid) await rememberSlUser(d.user);
       if (t.plans.length) tpl = t; else errors.push(`reference proposal ${ref}: no plans found (keys: ${Object.keys(ptd).slice(0, 20).join(', ')})`);
     } else errors.push('no reference proposal registered (open the template with &ref=<proposal uuid>)');
   }
@@ -317,4 +321,48 @@ function parseFromReference(d: any, ptd: any, pv: any, tplUuid: string, source: 
   if (order.length) list.sort((a, b) => (order.indexOf(a.uuid) + 1 || 999) - (order.indexOf(b.uuid) + 1 || 999));
   const planUuids = order.length ? order : list.filter(p => p.uuid !== 'other').map(p => p.uuid);
   return { uuid: tplUuid, name: d.proposal_template?.title || ptd?.title || 'Template', planUuids, plans: list, source, sampleGroupKeys };
+}
+
+// ---------- SL users ("Prepared by" — required to create a proposal, and drives PM credit) ----------
+const userName = (u: any) => (u?.name || [u?.first_name, u?.last_name].filter(Boolean).join(' ') || '').trim();
+async function rememberSlUser(u: any) {
+  const n = userName(u).toLowerCase(); if (!n || !isUuid(u?.uuid)) return;
+  const map = (await getSetting<Record<string, string>>('eb_sl_users')) || {};
+  if (map[n] !== u.uuid) { map[n] = u.uuid; await setSetting('eb_sl_users', map); }
+}
+/** SmarterLaunch user uuid for a PM name: saved map, SL user list (if the API has one), then saved accepted proposals. */
+export async function slUserFor(pmName: string): Promise<{ uuid: string | null; tried: string[] }> {
+  const tried: string[] = [];
+  const want = pmName.toLowerCase().trim();
+  if (!want) return { uuid: null, tried: ['no PM name'] };
+  const lookup = (map: Record<string, string>) => {
+    if (map[want]) return map[want];
+    const [f, ...rest] = want.split(/\s+/); const l = rest.pop() || '';
+    const hit = Object.entries(map).find(([n]) => n.endsWith(' ' + l) && n.startsWith(f.slice(0, 3)));
+    return hit?.[1] || null;
+  };
+  let map = (await getSetting<Record<string, string>>('eb_sl_users')) || {};
+  let u = lookup(map); if (u) return { uuid: u, tried: ['saved'] };
+  for (const path of ['/users', '/team-members', '/company-users']) {
+    try {
+      const j = await sl('GET', `${path}?page_size=200`);
+      const list: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
+      tried.push(`${path} → ${list.length}`);
+      for (const x of list) if (x?.uuid && userName(x)) map[userName(x).toLowerCase()] = x.uuid;
+      if (list.length) break;
+    } catch (e: any) { tried.push(`${path} → ${e?.status || 'error'}`); if (e?.status === 429) throw e; }
+  }
+  u = lookup(map);
+  if (!u) {
+    const saved = await prisma.appSetting.findMany({ where: { key: { startsWith: 'excl_estimate:' } }, orderBy: { updatedAt: 'desc' }, take: 40 }).catch(() => []);
+    for (const row of saved) {
+      let rec: any; try { rec = JSON.parse(row.value); } catch { continue; }
+      if (!rec?.proposalUuid || (rec.pm && !String(rec.pm).toLowerCase().includes(want.split(/\s+/).pop() || '~'))) continue;
+      try { const d = (await sl('GET', `/proposals/${rec.proposalUuid}`))?.data; if (d?.user?.uuid) map[userName(d.user).toLowerCase()] = d.user.uuid; } catch (e: any) { if (e?.status === 429) throw e; }
+      u = lookup(map); if (u) break;
+    }
+    tried.push('accepted proposals saved by the webhook');
+  }
+  await setSetting('eb_sl_users', map);
+  return { uuid: u, tried };
 }

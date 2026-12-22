@@ -84,7 +84,7 @@ export async function GET(req: NextRequest) {
         const c = cm.get(String(a.customerID)) || {};
         const draft = await getSetting<any>(`eb_draft_${a.appointmentID}`);
         out.push({
-          office, appointmentID: String(a.appointmentID), frCustomerId: String(a.customerID),
+          office, pm: pmLabel, appointmentID: String(a.appointmentID), frCustomerId: String(a.customerID),
           name: `${c.fname || ''} ${c.lname || ''}`.trim() || c.companyName || `Customer ${a.customerID}`,
           address: [c.address, c.city].filter(Boolean).join(', '), email: c.email || null,
           start: a.start || null, time: to12(a.start) || 'Anytime', typeName: a.serviceType || a.type,

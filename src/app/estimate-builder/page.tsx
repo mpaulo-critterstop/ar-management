@@ -10,7 +10,7 @@ import { cc } from '@/components/cc/tokens';
 
 type Item = { uuid: string; name: string; plan: string; planUuid: string; kind: 'count' | 'check'; unit?: string | null; step: number; isGuarantee: boolean; defaultValue: any };
 type Template = { uuid: string; name: string; plans: { uuid: string; name: string; items: Item[] }[]; source: string; sampleGroupKeys?: string[] };
-type Appt = { office: string; appointmentID: string; frCustomerId: string; name: string; address: string; time: string; typeName: string; status: string; draft: any };
+type Appt = { office: string; pm?: string; appointmentID: string; frCustomerId: string; name: string; address: string; time: string; typeName: string; status: string; draft: any };
 
 const todayCT = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
 const shiftDay = (d: string, n: number) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
@@ -171,7 +171,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
       const vals: Record<string, any> = {};
       for (const it of allItems) if (!it.isGuarantee) vals[it.uuid] = values[it.uuid];
       const r = await fetch('/api/estimate-builder/create', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, frCustomerId: appt.frCustomerId, customerName: appt.name,
+        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, pm: appt.pm, frCustomerId: appt.frCustomerId, customerName: appt.name,
           templateUuid: tplUuid, values: vals, options: [...options], custom: custom.filter(c => c.name), notes, review,
           elapsedSec: Math.round((Date.now() - started.current) / 1000), newDraft }) });
       const d = await r.json();
