@@ -18,6 +18,7 @@ const NAV: NavGroup[] = [
     { key: 'ar', label: 'Accounts Receivable', icon: '💰', href: '/accounts-receivable', module: 'ar' },
     { key: 'dialpad', label: 'Dialpad Analytics', icon: '📞', href: '/calls', module: 'dialpad' },
     { key: 'leads', label: 'Leads Tracker', icon: '🎯', href: '/leads', module: 'leads' },
+    { key: 'estimate-builder', label: 'Estimate Builder', icon: '📋', href: '/estimate-builder', module: 'estimate-builder' },
     { key: 'pest-sales', label: 'Pest Control Sales', icon: '🐀', href: '/pest-sales', module: 'pest-sales' },
     { key: 'pest-inspections', label: 'Pest Inspections', icon: '🔍', href: '/pest-inspections', module: 'pest-inspections' },
     { key: 'csr-pest-sales', label: 'CSR Pest Sales', icon: '📋', href: '/csr-pest-sales', module: 'csr-pest-sales' },

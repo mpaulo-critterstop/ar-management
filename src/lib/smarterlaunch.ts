@@ -1,0 +1,206 @@
+// SmarterLaunch API client + helpers for the Estimate Builder.
+// The API key stays on the server (SMARTERLAUNCH_API_KEY). Every call checks the HTTP status so an SL error
+// (e.g. 429 daily limit) is reported as such instead of looking like "nothing found".
+import { prisma } from '@/lib/prisma';
+
+export const SL_BASE = 'https://api.smarterlaunch.com/api/v1';
+
+export class SlError extends Error {
+  constructor(public status: number, public path: string, public body: any) {
+    super(`SmarterLaunch ${status}${status === 429 ? ' (daily limit reached)' : ''} on ${path.split('?')[0]}: ${body?.msg || body?.message || ''}`.trim());
+  }
+}
+
+export async function sl(method: string, path: string, body?: any): Promise<any> {
+  const key = process.env.SMARTERLAUNCH_API_KEY;
+  if (!key) throw new Error('SMARTERLAUNCH_API_KEY not set');
+  const r = await fetch(`${SL_BASE}${path}`, {
+    method,
+    headers: { 'X-API-Key': key, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  });
+  const text = await r.text();
+  let j: any = null;
+  try { j = JSON.parse(text); } catch { j = { raw: text.slice(0, 500) }; }
+  if (!r.ok) throw new SlError(r.status, path, j);
+  return j;
+}
+
+// ---------- small AppSetting helpers (JSON) ----------
+export async function getSetting<T = any>(key: string): Promise<T | null> {
+  const row = await prisma.appSetting.findUnique({ where: { key } }).catch(() => null);
+  if (!row) return null;
+  try { return JSON.parse(row.value) as T; } catch { return row.value as any; }
+}
+export async function setSetting(key: string, value: any) {
+  const v = typeof value === 'string' ? value : JSON.stringify(value);
+  await prisma.appSetting.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+}
+
+// ---------- template structure ----------
+export type SlItem = {
+  uuid: string; name: string; plan: string; planUuid: string;
+  kind: 'count' | 'check'; unit?: string | null; step: number;
+  isGuarantee: boolean; defaultValue: any;
+};
+export type SlTemplate = {
+  uuid: string; name: string; planUuids: string[];
+  plans: { uuid: string; name: string; items: SlItem[] }[];
+  companyLocationUuid?: string | null;
+  source: string; sampleGroupKeys?: string[];
+};
+
+const isUuid = (v: any) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const asObj = (v: any) => { if (typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } } return v; };
+
+/** Decide whether a pricing group takes a quantity or is a yes/no item, from whatever fields SL gives it. */
+function kindOf(g: any, defaultVal: any): { kind: 'count' | 'check'; unit: string | null } {
+  let unit: string | null = null;
+  for (const k of Object.keys(g || {})) {
+    if (/unit_?name|unit_?label|measurement|uom/i.test(k) && typeof g[k] === 'string' && g[k]) unit = g[k];
+  }
+  const flat = JSON.stringify(g || {}).toLowerCase();
+  const q = (o: any): boolean => {
+    if (!o || typeof o !== 'object') return false;
+    for (const [k, v] of Object.entries(o)) {
+      if (/is_?quantity_?enabled|quantity_?enabled|has_?quantity|allow_?quantity/i.test(k)) return !!v;
+      if (typeof v === 'object' && q(v)) return true;
+    }
+    return false;
+  };
+  if (q(g)) return { kind: 'count', unit };
+  if (/"(pricing_?type|price_?type|input_?type|calculation_?type|type)":"[^"]*(per_?unit|quantity|sq|linear|each|count|unit)/.test(flat)) return { kind: 'count', unit };
+  if (typeof defaultVal === 'boolean') return { kind: 'check', unit };
+  if (typeof defaultVal === 'number' && defaultVal > 1) return { kind: 'count', unit };
+  if (/"(pricing_?type|price_?type|input_?type|calculation_?type|type)":"[^"]*(flat|fixed|checkbox|toggle|boolean)/.test(flat)) return { kind: 'check', unit };
+  return { kind: 'count', unit }; // unknown: a 0/1+ stepper is safe either way
+}
+
+/** Find plans (objects holding a pricing_groups array) anywhere in an SL payload and turn them into a template. */
+export function parseTemplate(root: any, tplUuid: string, tplName: string, source: string, defaults: Record<string, any> = {}, order: string[] = []): SlTemplate {
+  const plans = new Map<string, { uuid: string; name: string; items: SlItem[] }>();
+  let sampleGroupKeys: string[] | undefined;
+  const overridesP = {} as Record<string, 'count' | 'check'>;
+  (function walk(o: any, parentPlan: any) {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) { o.forEach(x => walk(x, parentPlan)); return; }
+    const groups = o.pricing_groups || o.pricingGroups;
+    if (Array.isArray(groups) && (o.name || o.title)) {
+      const planUuid = isUuid(o.service_plan_uuid) ? o.service_plan_uuid : isUuid(o.service_plan?.uuid) ? o.service_plan.uuid : o.uuid;
+      const planName = o.service_plan?.name || o.name || o.title;
+      if (isUuid(planUuid) && !plans.has(planUuid)) {
+        const items: SlItem[] = [];
+        for (const g of groups) {
+          if (!g || !isUuid(g.uuid)) continue;
+          if (!sampleGroupKeys) sampleGroupKeys = Object.keys(g);
+          const dv = defaults[g.uuid];
+          const { kind, unit } = kindOf(g, dv);
+          const name = String(g.name || g.title || '').trim();
+          const isGuarantee = /guarantee|warranty|protection plan/i.test(`${name} ${planName}`);
+          items.push({ uuid: g.uuid, name, plan: planName, planUuid, kind: overridesP[g.uuid] || kind, unit, step: unit && /sq|ft|feet|linear/i.test(unit) ? 100 : 1, isGuarantee, defaultValue: dv ?? (isGuarantee ? true : 0) });
+        }
+        plans.set(planUuid, { uuid: planUuid, name: planName, items });
+      }
+    }
+    for (const v of Object.values(o)) walk(v, parentPlan);
+  })(root, null);
+  let list = [...plans.values()];
+  if (order.length) list.sort((a, b) => (order.indexOf(a.uuid) + 1 || 999) - (order.indexOf(b.uuid) + 1 || 999));
+  return { uuid: tplUuid, name: tplName, planUuids: order.length ? order : list.map(p => p.uuid), plans: list, source, sampleGroupKeys };
+}
+
+/** Build the template structure. Tries the template endpoint, then a registered reference proposal of that template. Cached 12 h. */
+export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; refProposal?: string } = {}): Promise<SlTemplate> {
+  const cacheKey = `eb_tpl_cache_${tplUuid}`;
+  if (opts.refProposal) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
+  if (!opts.refresh && !opts.refProposal) {
+    const c = await getSetting<{ at: number; tpl: SlTemplate }>(cacheKey);
+    if (c && Date.now() - c.at < 12 * 3600_000 && c.tpl?.plans?.length) return c.tpl;
+  }
+  const kinds = (await getSetting<Record<string, 'count' | 'check'>>('eb_item_kinds')) || {};
+  const errors: string[] = [];
+  let tpl: SlTemplate | null = null;
+
+  // 1) template endpoint (name differs between APIs; try the usual spellings)
+  for (const p of [`/proposal-templates/${tplUuid}`, `/proposal_templates/${tplUuid}`, `/templates/${tplUuid}`]) {
+    try {
+      const j = await sl('GET', p);
+      const d = j?.data || j;
+      const defaults = asObj(d?.proposal_values || d?.default_values || d?.template_values)?.pricingGroupValues || {};
+      const order = asObj((d?.proposal_values || {}).servicePlansOrder) || [];
+      const t = parseTemplate(d, tplUuid, d?.title || d?.name || 'Template', `template endpoint ${p}`, defaults, Array.isArray(order) ? order : []);
+      if (t.plans.length) { tpl = t; break; }
+      errors.push(`${p}: no plans found`);
+    } catch (e: any) { errors.push(String(e?.message || e)); if (e?.status === 429) throw e; }
+  }
+  // 2) a reference proposal built from this template (its proposal_template_data carries the plans)
+  if (!tpl) {
+    const ref = await getSetting<string>(`eb_tpl_ref_${tplUuid}`);
+    if (ref) {
+      const j = await sl('GET', `/proposals/${ref}`);
+      const d = j?.data || {};
+      const ptd = asObj(d.proposal_template_data) || {};
+      const pv = d.latest_version?.proposal_values || {};
+      const order = asObj(pv.servicePlansOrder) || [];
+      // Defaults: the template's own defaults if present, else the guarantee tiers on (never copy the reference customer's counts)
+      const tplDefaults = asObj(ptd.proposal_values || ptd.default_values)?.pricingGroupValues || {};
+      const t = parseTemplate({ ptd, plans: d.proposal_service_plans }, tplUuid, d.proposal_template?.title || ptd.title || 'Template', `reference proposal ${ref}`, tplDefaults, Array.isArray(order) ? order : []);
+      t.companyLocationUuid = d.company_location?.uuid || null;
+      if (t.plans.length) tpl = t; else errors.push(`reference proposal ${ref}: no plans found (keys: ${Object.keys(ptd).slice(0, 20).join(', ')})`);
+    } else errors.push('no reference proposal registered (open the template with &ref=<proposal uuid>)');
+  }
+  if (!tpl) throw new Error(`Could not read template ${tplUuid}: ${errors.join(' | ')}`);
+  for (const p of tpl.plans) for (const it of p.items) if (kinds[it.uuid]) it.kind = kinds[it.uuid];
+  await setSetting(cacheKey, { at: Date.now(), tpl });
+  return tpl;
+}
+
+/** Templates offered in the builder. From SL if it lists them, else the saved list (seeded with Permanent Rodent Solution). */
+export async function listTemplates(): Promise<{ uuid: string; name: string }[]> {
+  const saved = (await getSetting<{ uuid: string; name: string }[]>('eb_templates')) || [
+    { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
+  ];
+  return saved;
+}
+
+// ---------- customer match (FieldRoutes ID -> SL customer + address) ----------
+export type SlCustomerMatch = { customerUuid: string; addressUuid: string | null; locationUuid: string | null; name: string; how: string };
+
+export async function findSlCustomer(frCustomerId: string, name: string, address?: string): Promise<{ match: SlCustomerMatch | null; tried: string[] }> {
+  const cacheKey = `eb_slcust_${frCustomerId}`;
+  const cached = await getSetting<SlCustomerMatch>(cacheKey);
+  if (cached?.customerUuid) return { match: cached, tried: ['cache'] };
+  const tried: string[] = [];
+  const frOf = (c: any) => String(c?.integrations?.pest_routes?.identifier ?? c?.integrations?.fieldroutes?.identifier ?? c?.external_id ?? '');
+  const queries = [
+    `/customers?search=${encodeURIComponent(frCustomerId)}`,
+    `/customers?search=${encodeURIComponent(name)}`,
+    address ? `/customers?search=${encodeURIComponent(address)}` : '',
+  ].filter(Boolean);
+  let found: any = null, how = '';
+  for (const q of queries) {
+    try {
+      const j = await sl('GET', q);
+      const list: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
+      tried.push(`${q.split('?')[1]} → ${list.length}`);
+      const byFr = list.find(c => frOf(c) === String(frCustomerId));
+      if (byFr) { found = byFr; how = 'FieldRoutes ID'; break; }
+    } catch (e: any) { tried.push(`${q.split('?')[1]} → ${e?.status || 'error'}`); if (e?.status === 429) throw e; }
+  }
+  if (!found) return { match: null, tried };
+  // Detail for the address + location
+  let det: any = found;
+  try { det = (await sl('GET', `/customers/${found.uuid}`))?.data || found; } catch { /* use list row */ }
+  const addrs: any[] = det.customer_addresses || det.addresses || det.service_addresses || [];
+  const addr = addrs.find((a: any) => a?.is_primary || a?.primary) || addrs[0];
+  const match: SlCustomerMatch = {
+    customerUuid: found.uuid,
+    addressUuid: addr?.uuid || det.customer_address?.uuid || det.primary_address?.uuid || null,
+    locationUuid: det.company_location?.uuid || det.company_location_uuid || null,
+    name: det.account_name || det.name || [det.first_name, det.last_name].filter(Boolean).join(' ') || name,
+    how,
+  };
+  await setSetting(cacheKey, match);
+  return { match, tried };
+}

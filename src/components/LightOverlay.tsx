@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 // repaints), showing the old white background + logo for a moment. So we hide the wash on dark routes.
 const DARK_ROUTES = ['/overview', '/stax', '/calls', '/accounts-receivable', '/ar/collections', '/leads',
   '/dispatch', '/pest-sales', '/pest-inspections', '/csr-pest-sales', '/csr', '/cancellations',
-  '/service-pool', '/exclusion-scheduling', '/lsa-leads', '/field-performance', '/payroll', '/reports', '/admin'];
+  '/service-pool', '/exclusion-scheduling', '/estimate-builder', '/lsa-leads', '/field-performance', '/payroll', '/reports', '/admin'];
 
 export default function LightOverlay() {
   const pathname = usePathname() || '';
