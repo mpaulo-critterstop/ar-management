@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { guardModule } from '@/lib/guard';
 import { prisma } from '@/lib/prisma';
 import { FR_OFFICES } from '@/lib/helcimBridge';
-import { getSetting } from '@/lib/smarterlaunch';
+import { getSetting, setSetting } from '@/lib/smarterlaunch';
 import { centralDateStr } from '@/lib/arDates';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -26,18 +26,24 @@ export async function GET(req: NextRequest) {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(sp.get('date') || '') ? sp.get('date')! : centralDateStr();
   const isLead = ['Admin', 'Manager'].includes(String(gate.user.role));
 
-  // Whose inspections: the signed-in user, or (leaders) a picked PM.
-  const me = await prisma.user.findUnique({ where: { id: gate.user.id }, select: { id: true, name: true, pmName: true, frEmployeeIds: true } });
-  let who = me;
-  if (isLead && sp.get('pm')) who = await prisma.user.findUnique({ where: { id: sp.get('pm')! }, select: { id: true, name: true, pmName: true, frEmployeeIds: true } });
-  const pms = isLead
-    ? (await prisma.user.findMany({ where: { frEmployeeIds: { isEmpty: false } }, select: { id: true, name: true, pmName: true }, orderBy: { name: 'asc' } }))
-      .map(u => ({ id: u.id, name: u.pmName || u.name }))
-    : [];
-  const empIds = new Set((who?.frEmployeeIds || []).map(String));
+  // Whose inspections: the signed-in user, or (leaders) a PM picked from the PM roster (Leads Tracker PMs).
+  const me = await prisma.user.findUnique({ where: { id: gate.user.id }, select: { name: true, pmName: true, frEmployeeIds: true } });
+  const roster = await prisma.pM.findMany({ where: { active: true }, select: { name: true }, orderBy: { name: 'asc' } }).catch(() => [] as { name: string }[]);
+  const pms = isLead ? [...new Set(roster.map(p => p.name))].map(n => ({ id: n, name: n })) : [];
+  const pickedName = isLead && sp.get('pm') ? sp.get('pm')! : null;
+  const pmLabel = pickedName || me?.pmName || me?.name || '';
+  const empIds = new Set<string>();
+  if (pickedName) {
+    const u = await prisma.user.findFirst({ where: { pmName: pickedName }, select: { frEmployeeIds: true } });
+    (u?.frEmployeeIds || []).forEach(x => empIds.add(String(x)));
+    (await frIdsForName(pickedName)).forEach(x => empIds.add(x));
+  } else {
+    (me?.frEmployeeIds || []).forEach(x => empIds.add(String(x)));
+    if (!empIds.size && me?.pmName) (await frIdsForName(me.pmName)).forEach(x => empIds.add(x));
+  }
   if (!empIds.size) {
-    return NextResponse.json({ date, pm: who?.pmName || who?.name, pms, appointments: [],
-      warning: 'Your Hub login is not linked to a FieldRoutes employee ID yet. Ask an admin to add it in Users.' });
+    return NextResponse.json({ date, pm: pmLabel, pms, appointments: [],
+      warning: pickedName ? `Couldn't find ${pickedName} as an active FieldRoutes employee.` : 'Your Hub login is not linked to a PM or FieldRoutes employee yet. Ask an admin to set your PM name in Users.' });
   }
 
   const out: any[] = [];
@@ -89,5 +95,33 @@ export async function GET(req: NextRequest) {
     } catch (e: any) { errors.push(`${office}: ${e?.message || e}`); }
   }));
   out.sort((a, b) => String(a.start || '99').localeCompare(String(b.start || '99')));
-  return NextResponse.json({ date, pm: who?.pmName || who?.name, pmUserId: who?.id, pms, appointments: out, errors: errors.length ? errors : undefined });
+  return NextResponse.json({ date, pm: pmLabel, pms, appointments: out, errors: errors.length ? errors : undefined });
+}
+
+/** FieldRoutes employee IDs (all offices) whose name matches a PM name. Cached 7 days. */
+async function frIdsForName(name: string): Promise<string[]> {
+  const key = `eb_fr_emp_${name.toLowerCase().replace(/\s+/g, '_')}`;
+  const c = await getSetting<{ at: number; ids: string[] }>(key);
+  if (c && Date.now() - c.at < 7 * 86400_000) return c.ids;
+  const want = name.toLowerCase().trim();
+  const wantLast = want.split(/\s+/).pop() || '';
+  const wantFirst = want.split(/\s+/)[0] || '';
+  const ids: string[] = [];
+  await Promise.all(Object.values(FR_OFFICES).map(async cfg => {
+    if (!cfg.key) return;
+    const auth = `authenticationKey=${cfg.key}&authenticationToken=${cfg.token}`;
+    const s: any = await get(`${FR}/employee/search?active=1&officeIDs=${cfg.officeId}&${auth}`);
+    const eIds: any[] = s?.employeeIDs || [];
+    for (let i = 0; i < eIds.length; i += 200) {
+      const g: any = await get(`${FR}/employee/get?employeeIDs=${idp(eIds.slice(i, i + 200))}&${auth}`);
+      for (const e of g?.employees || []) {
+        const full = `${e.fname || ''} ${e.lname || ''}`.toLowerCase().trim();
+        const ln = String(e.lname || '').toLowerCase().trim(), fn = String(e.fname || '').toLowerCase().trim();
+        if (full === want || (ln === wantLast && fn.startsWith(wantFirst.slice(0, 3)))) ids.push(String(e.employeeID));
+      }
+    }
+  }));
+  const uniq = [...new Set(ids)];
+  if (uniq.length) await setSetting(key, { at: Date.now(), ids: uniq });
+  return uniq;
 }
