@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
     let proposalUuid: string | null = null, action = 'created';
     if (prior?.proposalUuid && !b.newDraft) {
       try {
-        await sl('PATCH', `/proposals/${prior.proposalUuid}`, { description, proposal_values: proposalValues, tag_uuids: tagUuids });
+        await sl('PATCH', `/proposals/${prior.proposalUuid}`, { description, proposal_values: proposalValues, tag_uuids: tagUuids, settings: { is_allow_customer_toggle_price: true } });
         proposalUuid = prior.proposalUuid; action = 'updated';
       } catch (e: any) { if (e?.status === 429) throw e; /* fall through to a new draft */ }
     }
@@ -97,7 +97,8 @@ export async function POST(req: NextRequest) {
         service_plan_uuids: tpl.planUuids,
         status_uuid: '',
         proposal_values: proposalValues,
-        settings: [],
+        // "Allow customer to toggle pricing options" (template default is off) so Recommended items can be removed by the customer
+        settings: { is_allow_customer_toggle_price: true },
         tag_uuids: tagUuids,
         metadata: { source: 'critterstop_hub_estimate_builder', fr_appointment_id: apptId, fr_customer_id: String(b.frCustomerId) },
       };
