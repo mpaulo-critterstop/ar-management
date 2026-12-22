@@ -349,7 +349,7 @@ function Done({ r, appt, onBack, onEdit }: { r: any; appt: Appt; onBack: () => v
       </div>
       <div style={{ ...card, padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, lineHeight: 1.45 }}>
         <div style={{ fontWeight: 700 }}>Review before you present</div>
-        {r.optionMode === 'describe' && r.options ? <div><span style={{ color: cc.amber, fontWeight: 700 }}>! </span>Mark these as options in SmarterLaunch: {(r.optionNames || []).join(', ')}. They're listed in the proposal description and not priced in yet.</div> : null}
+        {r.options ? <div><span style={{ color: cc.blue, fontWeight: 700 }}>i </span>Options (Recommended, customer can remove): {(r.optionNames || []).join(', ')}. Everything else is Required.</div> : null}
         {(r.review || []).map((x: string, i: number) => <div key={i}><span style={{ color: cc.amber, fontWeight: 700 }}>! </span>{x}</div>)}
         {r.custom ? <div><span style={{ color: cc.amber, fontWeight: 700 }}>! </span>Add your custom items in SmarterLaunch (listed in the description).</div> : null}
         <div><span style={{ color: cc.blue, fontWeight: 700 }}>i </span>Add your inspection photos.</div>

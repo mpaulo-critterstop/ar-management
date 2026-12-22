@@ -35,32 +35,37 @@ export async function POST(req: NextRequest) {
     const locationUuid = match.locationUuid || tpl.companyLocationUuid || (await getSetting<string>(`sl_location_${b.office}`));
     if (!locationUuid) return NextResponse.json({ error: `No SmarterLaunch location for ${b.office}. An admin must set sl_location_${b.office}.` }, { status: 400 });
 
-    // How optional items are sent. Until we confirm how SL stores options, they are NOT priced into the
-    // proposal: they're listed in the description for the PM to add as options in SL ('describe').
-    const optionMode = (await getSetting<string>('eb_option_mode')) || 'describe';
+    // How SmarterLaunch stores customer choices (confirmed by diffing a proposal edited in the SL app):
+    //   lockedPricingGroups       = REQUIRED items (customer can't remove)
+    //   recommendedPricingGroups  = OPTIONS (included and priced, but the customer can toggle them off)
+    //   customerUnselectedPrices  = everything NOT included (if left empty on create, SL unselects every item -> $0)
+    // Guarantee tiers stay unselected for the customer to pick, as SL does.
     const options = new Set<string>((b.options || []).filter((u: string) => valid.has(u)));
-
     const pgv: Record<string, any> = {};
-    for (const p of tpl.plans) for (const it of p.items) pgv[it.uuid] = it.isGuarantee ? (it.defaultValue ?? true) : (it.defaultValue ?? 0);
+    for (const p of tpl.plans) for (const it of p.items) pgv[it.uuid] = it.isGuarantee ? (it.defaultValue ?? true) : 0;
     const sentItems: string[] = [], optionNames: string[] = [];
+    const locked: string[] = [], recommended: string[] = [];
     for (const [uuid, raw] of Object.entries(b.values || {})) {
-      const it = valid.get(uuid); if (!it) continue;
+      const it = valid.get(uuid); if (!it || it.isGuarantee) continue;
       const v = it.kind === 'check' ? (raw ? true : 0) : Math.max(0, Number(raw) || 0);
-      if (options.has(uuid) && v) {
-        optionNames.push(`${it.name}${it.kind === 'count' ? `: ${v}${it.unit ? ' ' + it.unit : ''}` : ''}`);
-        if (optionMode === 'describe') { pgv[uuid] = 0; continue; }
-      }
       pgv[uuid] = v;
-      if (v) sentItems.push(it.name);
+      if (!v) continue;
+      sentItems.push(it.name);
+      if (options.has(uuid)) { recommended.push(uuid); optionNames.push(it.name); } else locked.push(uuid);
     }
-    const proposalValues: any = { pricingGroupValues: pgv };
-    if (optionMode === 'unselected') proposalValues.unselectedPricingGroups = [...options];
-    if (optionMode === 'recommended') proposalValues.recommendedPricingGroups = [...options];
+    const included = new Set([...locked, ...recommended]);
+    const unselected = [...valid.keys()].filter(u => !included.has(u));
+    const proposalValues: any = {
+      pricingGroupValues: pgv,
+      lockedPricingGroups: locked,
+      recommendedPricingGroups: recommended,
+      customerUnselectedPrices: unselected,
+    };
+    const optionMode = 'recommended';
 
     const custom = (b.custom || []).filter((c: any) => c?.name).slice(0, 30);
     const lines = [
       `Built in the Critter Stop Hub Estimate Builder by ${gate.user.pmName || (gate.user as any).name || 'PM'}.`,
-      optionNames.length && optionMode === 'describe' ? `OPTIONS TO ADD (not priced yet): ${optionNames.join('; ')}` : '',
       custom.length ? `CUSTOM ITEMS (add in SL with price): ${custom.map((c: any) => `${c.name}${c.price ? ` — $${c.price}` : ' — price needed'}`).join('; ')}` : '',
       (b.review || []).length ? `NEEDS REVIEW: ${(b.review || []).slice(0, 20).join('; ')}` : '',
       b.notes ? `PM NOTES: ${String(b.notes).slice(0, 2000)}` : '',
