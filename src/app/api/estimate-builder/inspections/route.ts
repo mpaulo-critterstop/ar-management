@@ -89,7 +89,7 @@ export async function GET(req: NextRequest) {
           address: [c.address, c.city].filter(Boolean).join(', '), email: c.email || null,
           start: a.start || null, time: to12(a.start) || 'Anytime', typeName: a.serviceType || a.type,
           status: String(a.status) === '1' ? 'completed' : 'scheduled',
-          draft: draft ? { proposalUuid: draft.proposalUuid, at: draft.at, url: draft.url } : null,
+          draft: draft ? { proposalUuid: draft.proposalUuid, at: draft.at, url: draft.url, template: draft.template } : null,
         });
       }
     } catch (e: any) { errors.push(`${office}: ${e?.message || e}`); }

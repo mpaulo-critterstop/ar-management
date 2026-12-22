@@ -4,7 +4,7 @@
 //          options: [groupUuid], custom: [{name, price}], notes, review: [text], elapsedSec, newDraft? }
 import { NextRequest, NextResponse } from 'next/server';
 import { guardModule } from '@/lib/guard';
-import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor, knownSlUsers, slTagMap } from '@/lib/smarterlaunch';
+import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor, knownSlUsers, slTagMap, separatePlanFilter } from '@/lib/smarterlaunch';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
@@ -17,7 +17,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'appointmentID, frCustomerId and templateUuid are required' }, { status: 400 });
 
   try {
-    const tpl = await getTemplate(b.templateUuid);
+    const full = await getTemplate(b.templateUuid);
+    const isSep = await separatePlanFilter(full.name);
+    const sepPlanUuids = new Set(full.plans.filter(p => isSep(p.name)).map(p => p.uuid));
+    const tpl = { ...full, plans: full.plans.filter(p => !sepPlanUuids.has(p.uuid)), planUuids: full.planUuids.filter(u => !sepPlanUuids.has(u)) };
     const valid = new Map<string, any>();
     for (const p of tpl.plans) for (const it of p.items) valid.set(it.uuid, it);
 
@@ -77,7 +80,9 @@ export async function POST(req: NextRequest) {
     const knownTags = new Set(Object.values(tagMap));
     const tagUuids: string[] = (Array.isArray(b.tagUuids) ? b.tagUuids : []).filter((u: string) => knownTags.has(u));
 
-    const prior = await getSetting<any>(`eb_draft_${apptId}`);
+    const draftKey = `eb_draft_${apptId}_${tpl.uuid}`;
+    const legacy = await getSetting<any>(`eb_draft_${apptId}`);
+    const prior = (await getSetting<any>(draftKey)) || (legacy && (!legacy.templateUuid || legacy.templateUuid === tpl.uuid) && legacy.template === tpl.name ? legacy : null);
     let proposalUuid: string | null = null, action = 'created';
     if (prior?.proposalUuid && !b.newDraft) {
       try {
@@ -109,11 +114,12 @@ export async function POST(req: NextRequest) {
     const urlTpl = (await getSetting<string>('sl_app_proposal_url')) || 'https://app.smarterlaunch.com/proposals/{uuid}';
     const url = urlTpl.replace('{uuid}', proposalUuid);
     const record = {
-      proposalUuid, url, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
+      proposalUuid, url, templateUuid: tpl.uuid, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
       frCustomerId: String(b.frCustomerId), template: tpl.name, preparedBy: preparedByName, items: sentItems.length, options: optionNames.length,
       custom: custom.length, tags: tagUuids.length, elapsedSec: Number(b.elapsedSec) || null, action,
     };
-    await setSetting(`eb_draft_${apptId}`, record);
+    await setSetting(draftKey, record);
+    await setSetting(`eb_draft_${apptId}`, record); // latest draft for this inspection (list status)
     return NextResponse.json({ ok: true, ...record, optionMode, review: b.review || [] });
   } catch (e: any) {
     return NextResponse.json({ error: String(e?.message || e), sl: e instanceof SlError ? e.body : undefined }, { status: e instanceof SlError ? 502 : 500 });

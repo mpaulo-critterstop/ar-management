@@ -104,6 +104,9 @@ function Note({ tone, children }: { tone: 'amber' | 'red' | 'blue' | 'green'; ch
 function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean; onBack: () => void; onDone: (r: any) => void }) {
   const started = useRef(Date.now());
   const [templates, setTemplates] = useState<{ uuid: string; name: string }[]>([]);
+  const [fhp, setFhp] = useState<{ uuid: string; name: string } | null>(null);
+  const [separated, setSeparated] = useState<string[]>([]);
+  const [fhpInput, setFhpInput] = useState('');
   const [tplUuid, setTplUuid] = useState('');
   const [tpl, setTpl] = useState<Template | null>(null);
   const [tplErr, setTplErr] = useState('');
@@ -124,7 +127,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
   const [tagPick, setTagPick] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => { setTemplates(d.templates || []); if (d.templates?.[0]) setTplUuid(d.templates[0].uuid); });
+    fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => { setTemplates(d.templates || []); setFhp(d.foreverHome || null); if (d.templates?.[0]) setTplUuid(d.templates[0].uuid); });
     fetch(`/api/estimate-builder/customer?fr=${appt.frCustomerId}&name=${encodeURIComponent(appt.name)}&address=${encodeURIComponent(appt.address.split(',')[0] || '')}`)
       .then(r => r.json()).then(d => setMatch(d)).catch(() => setMatch({ error: 'lookup failed' }));
     fetch('/api/estimate-builder/tags').then(r => r.json()).then(setTagInfo).catch(() => null);
@@ -142,6 +145,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
     fetch(`/api/estimate-builder/template?uuid=${tplUuid}${ref ? `&ref=${encodeURIComponent(ref)}` : ''}`).then(r => r.json()).then(d => {
       if (d.error) { setTplErr(d.error); return; }
       setTpl(d.template);
+      setSeparated(d.separatedPlans || []);
       const v: Record<string, any> = {};
       for (const p of d.template.plans) for (const it of p.items) v[it.uuid] = it.isGuarantee ? (it.defaultValue ?? true) : (it.kind === 'check' ? !!it.defaultValue && it.defaultValue !== 0 : Number(it.defaultValue) || 0);
       setValues(v); setOptions(new Set());
@@ -192,6 +196,11 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
   };
 
   const setRef = () => { if (refInput.trim()) loadTpl(refInput.trim()); };
+  const addFhp = async () => {
+    const r = await fetch(`/api/estimate-builder/template?addFrom=${encodeURIComponent(fhpInput)}`); const d = await r.json();
+    if (d.templates) { setTemplates(d.templates); const f = d.templates.find((t: any) => /forever\s*home/i.test(t.name)); if (f) setFhp(f); }
+    if (d.error) setErr(d.error);
+  };
   const setCust = async () => {
     const r = await fetch('/api/estimate-builder/customer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fr: appt.frCustomerId, customerUuid: custInput, name: appt.name }) });
     const d = await r.json(); if (d.match) setMatch({ match: d.match });
@@ -233,6 +242,14 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <div style={{ flex: '999 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
           {!tpl && !tplErr ? <div style={{ color: cc.muted, padding: 20 }}>Loading line items from SmarterLaunch…</div> : null}
+          {separated.length ? <Note tone="blue">
+            <b>{separated.join(', ')}</b> go on a separate <b>Forever Home Protection</b> proposal, so they're not part of this estimate.
+            {fhp ? <div style={{ marginTop: 8 }}><button style={btn} onClick={() => setTplUuid(fhp.uuid)}>Build the {fhp.name} draft for this customer</button></div>
+              : isLead ? <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                <input placeholder="Paste any Forever Home Protection proposal link to add that template" value={fhpInput} onChange={e => setFhpInput(e.target.value)} style={{ ...btn, flex: '1 1 280px', fontWeight: 400 }} />
+                <button style={btn} onClick={addFhp}>Add template</button></div>
+              : <div style={{ marginTop: 6 }}>Build it in SmarterLaunch from the Forever Home Protection template.</div>}
+          </Note> : null}
           {tpl && (tpl as any).missingPlans?.length ? <Note tone="amber">
             {(tpl as any).missingPlans.length} of this template's plans have no line items yet (SmarterLaunch only shows a plan's items on a proposal that includes it).
             {isLead ? <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
@@ -331,8 +348,8 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
           </label>
           {err ? <Note tone="red">{err}</Note> : null}
           <button onClick={() => create(false)} disabled={busy || !tpl || !match?.match || !prepBy} style={{ ...primary, minHeight: 56, fontSize: 17, opacity: busy || !tpl || !match?.match || !prepBy ? 0.5 : 1 }}>
-            {busy ? 'Creating draft…' : appt.draft ? 'Update draft in SmarterLaunch' : 'Create draft in SmarterLaunch'}</button>
-          {appt.draft ? <button onClick={() => create(true)} disabled={busy} style={{ ...btn, fontSize: 13 }}>Create a second, separate draft</button> : null}
+            {busy ? 'Creating draft…' : appt.draft && appt.draft.template === tpl?.name ? 'Update draft in SmarterLaunch' : 'Create draft in SmarterLaunch'}</button>
+          {appt.draft && appt.draft.template === tpl?.name ? <button onClick={() => create(true)} disabled={busy} style={{ ...btn, fontSize: 13 }}>Create a second, separate draft</button> : null}
         </aside>
       </div>
     </div>

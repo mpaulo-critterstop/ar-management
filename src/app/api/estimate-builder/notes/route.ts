@@ -28,6 +28,7 @@ export async function POST(req: NextRequest) {
 
 RULES
 - Only use items from the CATALOG below, by their exact uuid. Never invent items or prices.
+- Rodent Bundle, The Defender, The Shield and Forever Home Protection are NOT part of this estimate: put such phrases in "unmatched" with the reason "separate Forever Home Protection proposal".
 - Pest control services are NOT part of this estimate (they have their own templates). If the notes mention pest control, put that phrase in "unmatched" with the reason "pest control is a separate estimate".
 - If a phrase clearly refers to a catalog item, add it to "matches" with the quantity it states (or 1 / true for yes/no items) and "option": true when the PM says it should be optional / an option / let the customer choose.
 - Anything that is not clearly a catalog item goes in "unmatched" (short phrase + reason). Do not guess.

@@ -186,12 +186,36 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
   return tpl;
 }
 
-/** Templates offered in the builder. From SL if it lists them, else the saved list (seeded with Permanent Rodent Solution). */
+/** Templates offered in the builder: saved list (seeded with Permanent Rodent Solution) + templates seen in the SL webhook log. */
 export async function listTemplates(): Promise<{ uuid: string; name: string }[]> {
   const saved = (await getSetting<{ uuid: string; name: string }[]>('eb_templates')) || [
     { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
   ];
-  return saved;
+  const out = new Map(saved.map(t => [t.uuid, t]));
+  const log = (await getSetting<any[]>('sl_webhook_events')) || [];
+  for (const e of log) {
+    const pt = e?.raw?.proposal?.proposal_template;
+    if (isUuid(pt?.uuid) && pt?.title && !out.has(pt.uuid)) out.set(pt.uuid, { uuid: pt.uuid, name: String(pt.title).replace(/^Critter Stop\s*-\s*/i, '').trim() });
+  }
+  return [...out.values()];
+}
+export async function addTemplate(uuid: string, name: string) {
+  const saved = (await getSetting<{ uuid: string; name: string }[]>('eb_templates')) || [
+    { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
+  ];
+  if (!saved.some(t => t.uuid === uuid)) await setSetting('eb_templates', [...saved, { uuid, name }]);
+}
+
+/** Plans that must be sold on their own Forever Home Protection proposal, never inside another template. */
+export async function separatePlanNames(): Promise<string[]> {
+  return (await getSetting<string[]>('eb_separate_plans')) || ['Rodent Bundle', 'The Defender', 'The Shield'];
+}
+export const isForeverHome = (name: string) => /forever\s*home/i.test(name || '');
+const normPlan = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
+export async function separatePlanFilter(tplName: string): Promise<(planName: string) => boolean> {
+  if (isForeverHome(tplName)) return () => false;
+  const names = new Set((await separatePlanNames()).map(normPlan));
+  return (planName: string) => names.has(normPlan(planName));
 }
 
 // ---------- customer match (FieldRoutes ID -> SL customer + address) ----------
