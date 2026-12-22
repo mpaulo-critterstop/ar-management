@@ -158,7 +158,8 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
       const order = asObj(pv.servicePlansOrder) || [];
       // Defaults: the template's own defaults if present, else the guarantee tiers on (never copy the reference customer's counts)
       const tplDefaults = asObj(ptd.proposal_values || ptd.default_values)?.pricingGroupValues || {};
-      const t = parseTemplate({ ptd, plans: d.proposal_service_plans }, tplUuid, d.proposal_template?.title || ptd.title || 'Template', `reference proposal ${ref}`, tplDefaults, Array.isArray(order) ? order : []);
+      let t = parseTemplate({ ptd, plans: d.proposal_service_plans }, tplUuid, d.proposal_template?.title || ptd.title || 'Template', `reference proposal ${ref}`, tplDefaults, Array.isArray(order) ? order : []);
+      if (!t.plans.length) t = parseFromReference(d, ptd, pv, tplUuid, `reference proposal ${ref}`, Array.isArray(order) ? order : []);
       t.companyLocationUuid = d.company_location?.uuid || null;
       if (t.plans.length) tpl = t; else errors.push(`reference proposal ${ref}: no plans found (keys: ${Object.keys(ptd).slice(0, 20).join(', ')})`);
     } else errors.push('no reference proposal registered (open the template with &ref=<proposal uuid>)');
@@ -275,4 +276,45 @@ async function findProposalOfTemplate(tplUuid: string, errors: string[]): Promis
   }
   errors.push('could not find a proposal made from this template automatically');
   return null;
+}
+
+/**
+ * Structure-agnostic reader: the reference proposal's pricingGroupValues keys ARE the template's line items.
+ * Names come from wherever those uuids appear in the payload; each item belongs to the service plan whose
+ * subtree contains its uuid (template data's service_plans, or the proposal's own plans).
+ */
+function parseFromReference(d: any, ptd: any, pv: any, tplUuid: string, source: string, order: string[]): SlTemplate {
+  const pgv: Record<string, any> = asObj(pv.pricingGroupValues) || {};
+  const groupUuids = Object.keys(pgv).filter(isUuid);
+  const objs = new Map<string, any>();
+  (function walk(o: any) {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    if (isUuid(o.uuid) && (o.name || o.title) && pgv[o.uuid] !== undefined && !objs.has(o.uuid)) objs.set(o.uuid, o);
+    for (const v of Object.values(o)) walk(v);
+  })(d);
+  const planObjs: any[] = [...(Array.isArray(ptd?.service_plans) ? ptd.service_plans : []), ...(Array.isArray(d.proposal_service_plans) ? d.proposal_service_plans : [])];
+  const plans = new Map<string, { uuid: string; name: string; items: SlItem[]; text: string }>();
+  for (const p of planObjs) {
+    const uuid = isUuid(p?.service_plan_uuid) ? p.service_plan_uuid : isUuid(p?.service_plan?.uuid) ? p.service_plan.uuid : p?.uuid;
+    if (!isUuid(uuid) || plans.has(uuid)) continue;
+    plans.set(uuid, { uuid, name: p?.service_plan?.name || p?.name || p?.title || 'Plan', items: [], text: JSON.stringify(p) });
+  }
+  const other = { uuid: 'other', name: 'Other', items: [] as SlItem[], text: '' };
+  let sampleGroupKeys: string[] | undefined;
+  for (const g of groupUuids) {
+    const o = objs.get(g) || {};
+    if (!sampleGroupKeys && objs.get(g)) sampleGroupKeys = Object.keys(o);
+    const home = [...plans.values()].find(p => p.text.includes(g)) || other;
+    const dv = pgv[g];
+    const { kind, unit } = kindOf(o, typeof dv === 'boolean' ? true : dv);
+    const name = String(o.name || o.title || 'Item').trim();
+    const isGuarantee = /guarantee|warranty|protection plan/i.test(`${name} ${home.name}`);
+    home.items.push({ uuid: g, name, plan: home.name, planUuid: home.uuid, kind, unit, step: unit && /sq|ft|feet|linear/i.test(unit) ? 100 : 1, isGuarantee, defaultValue: isGuarantee ? true : (kind === 'check' ? 0 : 0) });
+  }
+  for (const p of plans.values()) p.items.sort((a, b) => p.text.indexOf(a.uuid) - p.text.indexOf(b.uuid));
+  let list = [...plans.values(), other].filter(p => p.items.length).map(({ text, ...p }) => p);
+  if (order.length) list.sort((a, b) => (order.indexOf(a.uuid) + 1 || 999) - (order.indexOf(b.uuid) + 1 || 999));
+  const planUuids = order.length ? order : list.filter(p => p.uuid !== 'other').map(p => p.uuid);
+  return { uuid: tplUuid, name: d.proposal_template?.title || ptd?.title || 'Template', planUuids, plans: list, source, sampleGroupKeys };
 }
