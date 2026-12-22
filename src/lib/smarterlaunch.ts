@@ -113,7 +113,8 @@ export function parseTemplate(root: any, tplUuid: string, tplName: string, sourc
 /** Build the template structure. Tries the template endpoint, then a registered reference proposal of that template. Cached 12 h. */
 export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; refProposal?: string } = {}): Promise<SlTemplate> {
   const cacheKey = `eb_tpl_cache_${tplUuid}`;
-  if (opts.refProposal) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
+  if (opts.refProposal && opts.refProposal !== tplUuid) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
+  if (opts.refProposal === tplUuid) opts.refresh = true;
   if (!opts.refresh && !opts.refProposal) {
     const c = await getSetting<{ at: number; tpl: SlTemplate }>(cacheKey);
     if (c && Date.now() - c.at < 12 * 3600_000 && c.tpl?.plans?.length) return c.tpl;
@@ -134,7 +135,12 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
       errors.push(`${p}: no plans found`);
     } catch (e: any) { errors.push(String(e?.message || e)); if (e?.status === 429) throw e; }
   }
-  // 2) a reference proposal built from this template (its proposal_template_data carries the plans)
+  // 2) a reference proposal built from this template (its proposal_template_data carries the plans).
+  //    None registered yet: look for a recent proposal made from this template and remember it.
+  if (!tpl && !(await getSetting<string>(`eb_tpl_ref_${tplUuid}`))) {
+    const found = await findProposalOfTemplate(tplUuid, errors);
+    if (found) await setSetting(`eb_tpl_ref_${tplUuid}`, found);
+  }
   if (!tpl) {
     const ref = await getSetting<string>(`eb_tpl_ref_${tplUuid}`);
     if (ref) {
@@ -223,4 +229,32 @@ export async function findSlCustomer(frCustomerId: string, name: string, address
   };
   await setSetting(cacheKey, match);
   return { match, tried };
+}
+
+/** Find a recent proposal made from a template (SL needs a date range or customer to list proposals). */
+async function findProposalOfTemplate(tplUuid: string, errors: string[]): Promise<string | null> {
+  const ymd = (d: Date) => d.toISOString().slice(0, 10);
+  const end = ymd(new Date(Date.now() + 86400000));
+  for (const days of [14, 60, 180]) {
+    const start = ymd(new Date(Date.now() - days * 86400000));
+    const tries = [
+      `proposal_template_uuid=${tplUuid}&start_date=${start}&end_date=${end}`,
+      `start_date=${start}&end_date=${end}`,
+      `date_from=${start}&date_to=${end}`,
+      `from=${start}&to=${end}`,
+      `created_from=${start}&created_to=${end}`,
+      `date_range[start]=${start}&date_range[end]=${end}`,
+    ];
+    for (const q of tries) {
+      try {
+        const j = await sl('GET', `/proposals?${q}&page_size=100`);
+        const list: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
+        const hit = list.find(p => p?.proposal_template?.uuid === tplUuid || p?.proposal_template_uuid === tplUuid);
+        if (hit?.uuid) return hit.uuid;
+        if (list.length) { errors.push(`listed ${list.length} proposals (${q.split('&')[0]}…), none from this template`); break; }
+      } catch (e: any) { if (e?.status === 429) throw e; }
+    }
+  }
+  errors.push('could not find a proposal made from this template automatically');
+  return null;
 }
