@@ -233,6 +233,12 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <div style={{ flex: '999 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
           {!tpl && !tplErr ? <div style={{ color: cc.muted, padding: 20 }}>Loading line items from SmarterLaunch…</div> : null}
+          {tpl && (tpl as any).missingPlans?.length ? <Note tone="amber">
+            {(tpl as any).missingPlans.length} of this template's plans have no line items yet (SmarterLaunch only shows a plan's items on a proposal that includes it).
+            {isLead ? <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+              <input placeholder="Paste a proposal link that includes the missing plan (e.g. Full Attic Restoration)" value={refInput} onChange={e => setRefInput(e.target.value)} style={{ ...btn, flex: '1 1 280px', fontWeight: 400 }} />
+              <button style={btn} onClick={setRef}>Add it</button></div> : null}
+          </Note> : null}
           {tpl ? <div style={{ fontSize: 13, color: cc.muted }}>Items come live from the SmarterLaunch template. Enter counts only. SmarterLaunch sets the prices. Guarantee tiers are added automatically.</div> : null}
           {tpl?.plans.map(p => {
             const items = p.items.filter(i => !i.isGuarantee);

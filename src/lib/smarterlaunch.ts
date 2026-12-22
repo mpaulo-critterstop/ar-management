@@ -112,8 +112,15 @@ export function parseTemplate(root: any, tplUuid: string, tplName: string, sourc
 
 /** Build the template structure. Tries the template endpoint, then a registered reference proposal of that template. Cached 12 h. */
 export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; refProposal?: string } = {}): Promise<SlTemplate> {
-  const cacheKey = `eb_tpl_cache_v2_${tplUuid}`;
-  if (opts.refProposal && opts.refProposal !== tplUuid) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
+  const cacheKey = `eb_tpl_cache_v3_${tplUuid}`;
+  if (opts.refProposal && opts.refProposal !== tplUuid) {
+    const main = await getSetting<string>(`eb_tpl_ref_${tplUuid}`);
+    if (!main) await setSetting(`eb_tpl_ref_${tplUuid}`, opts.refProposal);
+    else if (main !== opts.refProposal) {
+      const extra = (await getSetting<string[]>(`eb_tpl_refs_extra_${tplUuid}`)) || [];
+      if (!extra.includes(opts.refProposal)) await setSetting(`eb_tpl_refs_extra_${tplUuid}`, [...extra, opts.refProposal]);
+    }
+  }
   if (opts.refProposal === tplUuid) opts.refresh = true;
   if (!opts.refresh && !opts.refProposal) {
     const c = await getSetting<{ at: number; tpl: SlTemplate }>(cacheKey);
@@ -165,7 +172,12 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
       if (pspUuids.length) t.planUuids = pspUuids;
       // Remember who prepared it (name -> SL user) for "Prepared by" lookups
       if (d.user?.uuid) await rememberSlUser(d.user);
-      if (t.plans.length) tpl = t; else errors.push(`reference proposal ${ref}: no plans found (keys: ${Object.keys(ptd).slice(0, 20).join(', ')})`);
+      if (t.plans.length) {
+        // The template's own plan list (some plans, e.g. Full Attic Restoration, may not be on this proposal)
+        const tplPlanOrder: string[] = (Array.isArray(ptd.servicePlansOrder) ? ptd.servicePlansOrder : Array.isArray(asObj(ptd.settings)?.servicePlansOrder) ? asObj(ptd.settings).servicePlansOrder : []).filter(isUuid);
+        await fillMissingPlans(t, tplUuid, ref, tplPlanOrder);
+        tpl = t;
+      } else errors.push(`reference proposal ${ref}: no plans found (keys: ${Object.keys(ptd).slice(0, 20).join(', ')})`);
     } else errors.push('no reference proposal registered (open the template with &ref=<proposal uuid>)');
   }
   if (!tpl) throw new Error(`Could not read template ${tplUuid}: ${errors.join(' | ')}`);
@@ -437,3 +449,71 @@ export async function slTagMap(force = false): Promise<{ map: Record<string, str
   return { map: { ...map, ...manual }, tried };
 }
 export const tagKeyOf = tagKey;
+
+/** Merge plans (and their items) from one proposal into a template. */
+function mergeFromProposal(t: SlTemplate, d: any) {
+  const ptd = asObj(d.proposal_template_data) || {};
+  const pv = d.latest_version?.proposal_values || {};
+  const part = parseFromReference(d, ptd, pv, t.uuid, 'extra', []);
+  for (const p of part.plans) {
+    if (p.uuid === 'other') continue;
+    const have = t.plans.find(x => x.uuid === p.uuid);
+    if (!have) { t.plans.push(p); continue; }
+    for (const it of p.items) if (!have.items.some(x => x.uuid === it.uuid)) have.items.push(it);
+  }
+  // items this proposal placed under a real plan should leave "Other"
+  const placed = new Set(t.plans.filter(p => p.uuid !== 'other').flatMap(p => p.items.map(i => i.uuid)));
+  const other = t.plans.find(p => p.uuid === 'other');
+  if (other) other.items = other.items.filter(i => !placed.has(i.uuid));
+  t.plans = t.plans.filter(p => p.items.length);
+}
+
+/**
+ * Plans the template offers but the reference proposal didn't include (e.g. Full Attic Restoration) have no line items yet.
+ * Look for them on: extra references pasted by an admin, then accepted proposals the webhook saved, then the
+ * builder's own drafts. Up to 30 SL reads; found proposals are remembered as extra references.
+ */
+async function fillMissingPlans(t: SlTemplate, tplUuid: string, mainRef: string, tplPlanOrder: string[]) {
+  const have = () => new Set(t.plans.map(p => p.uuid));
+  const wanted = new Set([...tplPlanOrder, ...t.planUuids]);
+  const missing = () => [...wanted].filter(u => !have().has(u));
+  const extra = (await getSetting<string[]>(`eb_tpl_refs_extra_${tplUuid}`)) || [];
+  const tried = new Set<string>([mainRef]);
+  const consider = async (uuid: string, remember: boolean) => {
+    if (!uuid || tried.has(uuid)) return;
+    tried.add(uuid);
+    try {
+      const d = (await sl('GET', `/proposals/${uuid}`))?.data;
+      if (!d) return;
+      const tplOf = d.proposal_template?.uuid || d.proposal_template_uuid;
+      if (tplOf && tplOf !== tplUuid) return;
+      const plans = (d.proposal_service_plans || []).map((p: any) => p.service_plan_uuid || p.service_plan?.uuid);
+      const before = missing().length;
+      const adds = plans.some((u: string) => !have().has(u));
+      if (!adds && extra.includes(uuid) === false) return;
+      mergeFromProposal(t, d);
+      for (const u of plans) if (isUuid(u)) wanted.add(u);
+      if (remember && missing().length < before && !extra.includes(uuid)) extra.push(uuid);
+    } catch (e: any) { if (e?.status === 429) throw e; }
+  };
+  for (const u of extra) await consider(u, false);
+  let reads = 0;
+  if (missing().length) {
+    const rows = await prisma.appSetting.findMany({
+      where: { OR: [{ key: { startsWith: 'excl_estimate:' } }, { key: { startsWith: 'eb_draft_' } }] },
+      orderBy: { updatedAt: 'desc' }, take: 60,
+    }).catch(() => []);
+    for (const row of rows) {
+      if (!missing().length || reads >= 30) break;
+      let rec: any; try { rec = JSON.parse(row.value); } catch { continue; }
+      if (!rec?.proposalUuid || tried.has(rec.proposalUuid)) continue;
+      reads++;
+      await consider(rec.proposalUuid, true);
+    }
+  }
+  await setSetting(`eb_tpl_refs_extra_${tplUuid}`, extra);
+  const order = [...tplPlanOrder, ...t.planUuids];
+  t.planUuids = [...new Set([...t.planUuids, ...t.plans.map(p => p.uuid).filter(u => u !== 'other')])];
+  t.plans.sort((a, b) => (order.indexOf(a.uuid) + 1 || 999) - (order.indexOf(b.uuid) + 1 || 999));
+  (t as any).missingPlans = missing();
+}
