@@ -103,7 +103,7 @@ function Note({ tone, children }: { tone: 'amber' | 'red' | 'blue' | 'green'; ch
 
 function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean; onBack: () => void; onDone: (r: any) => void }) {
   const started = useRef(Date.now());
-  const [templates, setTemplates] = useState<{ uuid: string; name: string }[]>([]);
+  const [templates, setTemplates] = useState<{ uuid: string; name: string; office?: string | null }[]>([]);
   const [fhp, setFhp] = useState<{ uuid: string; name: string } | null>(null);
   const [separated, setSeparated] = useState<string[]>([]);
   const [fhpInput, setFhpInput] = useState('');
@@ -127,7 +127,15 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
   const [tagPick, setTagPick] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => { setTemplates(d.templates || []); setFhp(d.foreverHome || null); if (d.templates?.[0]) setTplUuid(d.templates[0].uuid); });
+    fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => {
+      const ts: any[] = d.templates || []; setTemplates(ts);
+      // This office's own templates first (OKC is non-taxable), else the company-wide ones
+      const mine = ts.filter(t => t.office === appt.office), general = ts.filter(t => !t.office);
+      const isFhp = (t: any) => /forever\s*home/i.test(t.name);
+      setFhp(mine.length ? (mine.find(isFhp) || null) : (general.find(isFhp) || null));
+      const def = mine.find(t => !isFhp(t)) || general.find(t => !isFhp(t)) || ts[0];
+      if (def) setTplUuid(def.uuid);
+    });
     fetch(`/api/estimate-builder/customer?fr=${appt.frCustomerId}&name=${encodeURIComponent(appt.name)}&address=${encodeURIComponent(appt.address.split(',')[0] || '')}`)
       .then(r => r.json()).then(d => setMatch(d)).catch(() => setMatch({ error: 'lookup failed' }));
     fetch('/api/estimate-builder/tags').then(r => r.json()).then(setTagInfo).catch(() => null);
@@ -220,7 +228,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
         </div>
         <label htmlFor="tpl" style={{ fontSize: 12, color: cc.muted, fontWeight: 600, textTransform: 'uppercase' }}>Template</label>
         <select id="tpl" value={tplUuid} onChange={e => setTplUuid(e.target.value)} style={{ ...btn }}>
-          {templates.map(t => <option key={t.uuid} value={t.uuid}>{t.name}</option>)}
+          {templates.filter((t: any) => (templates.some((x: any) => x.office === appt.office) ? t.office === appt.office : !t.office) || t.uuid === tplUuid).map(t => <option key={t.uuid} value={t.uuid}>{t.name}</option>)}
         </select>
       </div>
 

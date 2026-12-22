@@ -22,14 +22,23 @@ export async function GET(req: NextRequest) {
       const tplUuid = pt.uuid || d.proposal_template_uuid;
       if (!tplUuid) return NextResponse.json({ error: 'That proposal has no template' }, { status: 400 });
       const name = String(pt.title || pt.name || 'Template').replace(/^Critter Stop\s*-\s*/i, '').trim();
-      await addTemplate(tplUuid, name);
+      await addTemplate(tplUuid, name, (sp.get('office') || '').trim() || null);
       if (!(await getSetting(`eb_tpl_ref_${tplUuid}`))) await setSetting(`eb_tpl_ref_${tplUuid}`, addFrom);
       return NextResponse.json({ added: { uuid: tplUuid, name }, templates: await listTemplates() });
     } catch (e: any) { return NextResponse.json({ error: String(e?.message || e) }, { status: 502 }); }
   }
+  // Admin: add a template straight from its SL link/uuid (name + office given, since SL can't read templates)
+  const addTpl = isAdmin ? (sp.get('addTemplate') || '').match(/[0-9a-f]{8}-[0-9a-f-]{27}/i)?.[0] : undefined;
+  if (addTpl) {
+    const name = (sp.get('name') || '').trim() || `Template ${addTpl.slice(0, 8)}`;
+    const office = (sp.get('office') || '').trim() || null;
+    await addTemplate(addTpl, name, office);
+    return NextResponse.json({ added: { uuid: addTpl, name, office }, templates: await listTemplates(),
+      note: 'Line items are learned from a proposal made from this template: one is found automatically when available, otherwise paste one in the builder.' });
+  }
   if (sp.get('list') === '1' || !sp.get('uuid')) {
     const templates = await listTemplates();
-    return NextResponse.json({ templates, foreverHome: templates.find(t => isForeverHome(t.name)) || null });
+    return NextResponse.json({ templates, foreverHome: templates.find(t => isForeverHome(t.name) && !t.office) || templates.find(t => isForeverHome(t.name)) || null });
   }
   const ref = isAdmin ? (sp.get('ref') || '').match(/[0-9a-f-]{36}/i)?.[0] : undefined;
   try {

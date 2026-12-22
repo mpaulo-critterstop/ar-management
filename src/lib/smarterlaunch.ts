@@ -186,24 +186,33 @@ export async function getTemplate(tplUuid: string, opts: { refresh?: boolean; re
   return tpl;
 }
 
+/** Office a template belongs to (OKC has its own non-taxable templates). Saved office wins, else read from the name. */
+export function officeOfTemplate(t: { name: string; office?: string | null }): string | null {
+  if (t.office) return t.office;
+  if (/\bOKC\b|oklahoma/i.test(t.name)) return 'OKC';
+  if (/\bATX\b|austin/i.test(t.name)) return 'ATX';
+  if (/college station|\bCStat\b/i.test(t.name)) return 'CStat';
+  return null;
+}
+type TplEntry = { uuid: string; name: string; office?: string | null };
+const SEED: TplEntry[] = [{ uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' }];
 /** Templates offered in the builder: saved list (seeded with Permanent Rodent Solution) + templates seen in the SL webhook log. */
-export async function listTemplates(): Promise<{ uuid: string; name: string }[]> {
-  const saved = (await getSetting<{ uuid: string; name: string }[]>('eb_templates')) || [
-    { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
-  ];
+export async function listTemplates(): Promise<(TplEntry & { office: string | null })[]> {
+  const saved = (await getSetting<TplEntry[]>('eb_templates')) || SEED;
   const out = new Map(saved.map(t => [t.uuid, t]));
   const log = (await getSetting<any[]>('sl_webhook_events')) || [];
   for (const e of log) {
     const pt = e?.raw?.proposal?.proposal_template;
     if (isUuid(pt?.uuid) && pt?.title && !out.has(pt.uuid)) out.set(pt.uuid, { uuid: pt.uuid, name: String(pt.title).replace(/^Critter Stop\s*-\s*/i, '').trim() });
   }
-  return [...out.values()];
+  return [...out.values()].map(t => ({ ...t, office: officeOfTemplate(t) }));
 }
-export async function addTemplate(uuid: string, name: string) {
-  const saved = (await getSetting<{ uuid: string; name: string }[]>('eb_templates')) || [
-    { uuid: '03a87798-2a4a-43a1-9107-8710f8a965d9', name: 'Permanent Rodent Solution' },
-  ];
-  if (!saved.some(t => t.uuid === uuid)) await setSetting('eb_templates', [...saved, { uuid, name }]);
+export async function addTemplate(uuid: string, name: string, office?: string | null) {
+  const saved = (await getSetting<TplEntry[]>('eb_templates')) || SEED;
+  const i = saved.findIndex(t => t.uuid === uuid);
+  const entry = { uuid, name, ...(office ? { office } : {}) };
+  if (i >= 0) saved[i] = { ...saved[i], ...entry }; else saved.push(entry);
+  await setSetting('eb_templates', saved);
 }
 
 /** Plans that must be sold on their own Forever Home Protection proposal, never inside another template. */
