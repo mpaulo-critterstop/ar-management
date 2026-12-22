@@ -120,11 +120,14 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
   const [custInput, setCustInput] = useState('');
   const [slUsers, setSlUsers] = useState<{ name: string; uuid: string }[]>([]);
   const [prepBy, setPrepBy] = useState('');
+  const [tagInfo, setTagInfo] = useState<any>(null);
+  const [tagPick, setTagPick] = useState<Record<string, string>>({});
 
   useEffect(() => {
     fetch('/api/estimate-builder/template?list=1').then(r => r.json()).then(d => { setTemplates(d.templates || []); if (d.templates?.[0]) setTplUuid(d.templates[0].uuid); });
     fetch(`/api/estimate-builder/customer?fr=${appt.frCustomerId}&name=${encodeURIComponent(appt.name)}&address=${encodeURIComponent(appt.address.split(',')[0] || '')}`)
       .then(r => r.json()).then(d => setMatch(d)).catch(() => setMatch({ error: 'lookup failed' }));
+    fetch('/api/estimate-builder/tags').then(r => r.json()).then(setTagInfo).catch(() => null);
     fetch('/api/estimate-builder/sl-users').then(r => r.json()).then(d => {
       const us = d.users || []; setSlUsers(us);
       const pmL = String(appt.pm || '').toLowerCase(), last = pmL.split(/\s+/).pop() || '~';
@@ -179,7 +182,7 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
       const vals: Record<string, any> = {};
       for (const it of allItems) if (!it.isGuarantee) vals[it.uuid] = values[it.uuid];
       const r = await fetch('/api/estimate-builder/create', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, pm: appt.pm, preparedByUuid: prepBy, frCustomerId: appt.frCustomerId, customerName: appt.name,
+        body: JSON.stringify({ appointmentID: appt.appointmentID, office: appt.office, pm: appt.pm, preparedByUuid: prepBy, tagUuids: Object.values(tagPick).filter(Boolean), frCustomerId: appt.frCustomerId, customerName: appt.name,
           templateUuid: tplUuid, values: vals, options: [...options], custom: custom.filter(c => c.name), notes, review,
           elapsedSec: Math.round((Date.now() - started.current) / 1000), newDraft }) });
       const d = await r.json();
@@ -272,6 +275,21 @@ function Builder({ appt, isLead, onBack, onDone }: { appt: Appt; isLead: boolean
             <div style={{ background: cc.panel2, borderRadius: 12, padding: '10px 14px' }}><div style={{ fontSize: 12, color: cc.muted }}>Line items</div><div style={{ fontSize: 24, fontWeight: 700 }}>{selected.length}</div></div>
             <div style={{ background: cc.panel2, borderRadius: 12, padding: '10px 14px' }}><div style={{ fontSize: 12, color: cc.muted }}>Options</div><div style={{ fontSize: 24, fontWeight: 700, color: cc.violet }}>{[...options].filter(u => selected.some(s => s.uuid === u)).length}</div></div>
           </div>
+
+          {tagInfo?.groups?.map((g: any) => (
+            <section key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <h2 style={{ margin: 0, fontSize: 14, fontWeight: 700 }}>{g.label}</h2>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {g.options.map((o: any) => {
+                  const on = tagPick[g.key] === o.uuid && !!o.uuid;
+                  const short = o.name.replace(/^Roof Difficulty - /, '');
+                  return <button key={o.name} disabled={!o.uuid} aria-pressed={on} title={o.uuid ? o.name : 'Not found in SmarterLaunch yet'}
+                    onClick={() => setTagPick(s => ({ ...s, [g.key]: on ? '' : o.uuid }))}
+                    style={{ ...btn, flex: '1 1 0', padding: '0 8px', fontSize: 14, background: on ? cc.bluebg : cc.panel2, border: `1px solid ${on ? cc.blue : cc.line2}`, color: on ? cc.ink : o.uuid ? cc.ink2 : cc.faint, opacity: o.uuid ? 1 : 0.5 }}>{short}</button>;
+                })}
+              </div>
+            </section>))}
+          {tagInfo?.missing?.length ? <div style={{ fontSize: 12, color: cc.amber }}>Not found in SmarterLaunch yet: {tagInfo.missing.join(', ')}</div> : null}
 
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <h2 style={{ margin: 0, fontSize: 14, fontWeight: 700 }}>Items not in the template</h2>

@@ -4,7 +4,7 @@
 //          options: [groupUuid], custom: [{name, price}], notes, review: [text], elapsedSec, newDraft? }
 import { NextRequest, NextResponse } from 'next/server';
 import { guardModule } from '@/lib/guard';
-import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor, knownSlUsers } from '@/lib/smarterlaunch';
+import { sl, SlError, getTemplate, findSlCustomer, getSetting, setSetting, slUserFor, knownSlUsers, slTagMap } from '@/lib/smarterlaunch';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
@@ -67,11 +67,16 @@ export async function POST(req: NextRequest) {
     ].filter(Boolean);
     const description = lines.join('\n');
 
+    // Tags (home stories / roof difficulty): only uuids we know are real SL tags
+    const { map: tagMap } = await slTagMap();
+    const knownTags = new Set(Object.values(tagMap));
+    const tagUuids: string[] = (Array.isArray(b.tagUuids) ? b.tagUuids : []).filter((u: string) => knownTags.has(u));
+
     const prior = await getSetting<any>(`eb_draft_${apptId}`);
     let proposalUuid: string | null = null, action = 'created';
     if (prior?.proposalUuid && !b.newDraft) {
       try {
-        await sl('PATCH', `/proposals/${prior.proposalUuid}`, { description, proposal_values: proposalValues });
+        await sl('PATCH', `/proposals/${prior.proposalUuid}`, { description, proposal_values: proposalValues, tag_uuids: tagUuids });
         proposalUuid = prior.proposalUuid; action = 'updated';
       } catch (e: any) { if (e?.status === 429) throw e; /* fall through to a new draft */ }
     }
@@ -88,6 +93,7 @@ export async function POST(req: NextRequest) {
         status_uuid: '',
         proposal_values: proposalValues,
         settings: [],
+        tag_uuids: tagUuids,
         metadata: { source: 'critterstop_hub_estimate_builder', fr_appointment_id: apptId, fr_customer_id: String(b.frCustomerId) },
       };
       const j = await sl('POST', '/proposals', body);
@@ -99,7 +105,7 @@ export async function POST(req: NextRequest) {
     const record = {
       proposalUuid, url, at: new Date().toISOString(), by: gate.user.pmName || gate.user.id, office: b.office,
       frCustomerId: String(b.frCustomerId), template: tpl.name, preparedBy: preparedByName, items: sentItems.length, options: optionNames.length,
-      custom: custom.length, elapsedSec: Number(b.elapsedSec) || null, action,
+      custom: custom.length, tags: tagUuids.length, elapsedSec: Number(b.elapsedSec) || null, action,
     };
     await setSetting(`eb_draft_${apptId}`, record);
     return NextResponse.json({ ok: true, ...record, optionMode, review: b.review || [] });

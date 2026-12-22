@@ -392,3 +392,48 @@ export async function knownSlUsers(): Promise<{ name: string; uuid: string }[]> 
   const title = (n: string) => n.replace(/\b\w/g, c => c.toUpperCase());
   return Object.entries(map).map(([name, uuid]) => ({ name: title(name), uuid })).sort((a, b) => a.name.localeCompare(b.name));
 }
+
+// ---------- proposal tags (home stories / roof difficulty) ----------
+export const EB_TAG_GROUPS = [
+  { key: 'stories', label: 'Home', names: ['1 Story Home', '2 Story Home'] },
+  { key: 'roof', label: 'Roof difficulty', names: ['Roof Difficulty - Easy', 'Roof Difficulty - Moderate', 'Roof Difficulty - Difficult'] },
+];
+const tagKey = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
+/** SL tag uuids by name. Tries the API's tag list, then tags on proposals the webhook saved. Cached; admins can set one by hand. */
+export async function slTagMap(force = false): Promise<{ map: Record<string, string>; tried: string[] }> {
+  const tried: string[] = [];
+  let map = (await getSetting<Record<string, string>>('eb_sl_tags')) || {};
+  const manual = (await getSetting<Record<string, string>>('eb_sl_tags_manual')) || {};
+  const wanted = EB_TAG_GROUPS.flatMap(g => g.names).map(tagKey);
+  const have = () => wanted.every(k => map[k] || manual[k]);
+  const last = Number((await getSetting<number>('eb_sl_tags_scanned_at')) || 0);
+  if (!have() && (force || Date.now() - last > 3600_000)) {
+    for (const path of ['/tags', '/proposal-tags', '/proposals/tags', '/customer-tags']) {
+      try {
+        const j = await sl('GET', `${path}?page_size=500`);
+        const list: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
+        tried.push(`${path} → ${list.length}`);
+        for (const t of list) if (t?.uuid && (t.name || t.title)) map[tagKey(t.name || t.title)] = t.uuid;
+        if (list.length) break;
+      } catch (e: any) { tried.push(`${path} → ${e?.status || 'error'}`); if (e?.status === 429) throw e; }
+    }
+    if (!have()) {
+      const saved = await prisma.appSetting.findMany({ where: { key: { startsWith: 'excl_estimate:' } }, orderBy: { updatedAt: 'desc' }, take: 40 }).catch(() => []);
+      let n = 0;
+      for (const row of saved) {
+        if (have()) break;
+        let rec: any; try { rec = JSON.parse(row.value); } catch { continue; }
+        if (!rec?.proposalUuid) continue;
+        try {
+          const d = (await sl('GET', `/proposals/${rec.proposalUuid}`))?.data; n++;
+          for (const t of d?.tags || []) if (t?.uuid && (t.name || t.title)) map[tagKey(t.name || t.title)] = t.uuid;
+        } catch (e: any) { if (e?.status === 429) break; }
+      }
+      tried.push(`tags on ${n} saved proposals`);
+    }
+    await setSetting('eb_sl_tags', map);
+    await setSetting('eb_sl_tags_scanned_at', Date.now());
+  }
+  return { map: { ...map, ...manual }, tried };
+}
+export const tagKeyOf = tagKey;
