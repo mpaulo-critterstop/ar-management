@@ -240,6 +240,17 @@ export async function findSlCustomer(frCustomerId: string, name: string, address
 
 /** Find a recent proposal made from a template (SL needs a date range or customer to list proposals). */
 async function findProposalOfTemplate(tplUuid: string, errors: string[]): Promise<string | null> {
+  // First: accepted proposals the SL webhook already saved in the Hub (excl_estimate:<FR id>), newest first.
+  const saved = await prisma.appSetting.findMany({ where: { key: { startsWith: 'excl_estimate:' } }, orderBy: { updatedAt: 'desc' }, take: 25 }).catch(() => []);
+  for (const row of saved) {
+    let rec: any; try { rec = JSON.parse(row.value); } catch { continue; }
+    if (!rec?.proposalUuid) continue;
+    try {
+      const j = await sl('GET', `/proposals/${rec.proposalUuid}`);
+      const d = j?.data || {};
+      if (d?.proposal_template?.uuid === tplUuid || d?.proposal_template_uuid === tplUuid) return rec.proposalUuid;
+    } catch (e: any) { if (e?.status === 429) throw e; }
+  }
   const ymd = (d: Date) => d.toISOString().slice(0, 10);
   const end = ymd(new Date(Date.now() + 86400000));
   for (const days of [14, 60, 180]) {
