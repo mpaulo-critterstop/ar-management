@@ -59,18 +59,27 @@ export async function GET(req: NextRequest) {
       return null;
     }
   };
-  let created = await tryBody('full payload', full);
-  // Swap in the template's default plans if they differ
-  if (!created && refInfo?.defaultServicePlanUuids?.length) created = await tryBody('service_plan_uuids = template defaults', { ...full, service_plan_uuids: refInfo.defaultServicePlanUuids });
-  const drops = ['metadata', 'settings', 'status_uuid', 'description', 'service_plan_uuids', 'proposal_values', 'customer_address_uuid'];
-  for (const k of drops) {
-    if (created) break;
-    const b = { ...full }; delete b[k];
-    created = await tryBody(`without ${k}`, b);
-  }
-  if (!created) {
-    const minimal = { title: full.title, company_location_uuid: full.company_location_uuid, customer_uuid: full.customer_uuid, proposal_template_uuid: full.proposal_template_uuid };
-    created = await tryBody('minimal (title, location, customer, template)', minimal);
-  }
-  return NextResponse.json({ mode: 'APPLIED', created, attempts, refInfo, sentLocation: full.company_location_uuid, sentAddress: full.customer_address_uuid });
+  // The customer's own addresses and contacts (SL may need a contact, and the address must be theirs)
+  let cust: any = {};
+  try { cust = (await sl('GET', `/customers/${match.customerUuid}`))?.data || {}; } catch (e: any) { attempts.push({ label: 'GET customer', ok: false, status: e?.status }); }
+  const findArr = (o: any, re: RegExp): any[] => { for (const [k, v] of Object.entries(o || {})) if (re.test(k) && Array.isArray(v)) return v as any[]; return []; };
+  const addrs = findArr(cust, /address/i), contacts = findArr(cust, /contact/i);
+  const contactUuid = (contacts.find((c: any) => c?.is_primary || c?.primary) || contacts[0])?.uuid || cust.customer_contact?.uuid || cust.primary_contact?.uuid || null;
+  const addrOk = addrs.some((a: any) => a?.uuid === full.customer_address_uuid);
+  const custInfo = { keys: Object.keys(cust).slice(0, 50), addresses: addrs.map((a: any) => ({ uuid: a.uuid, line: a.address_line_1 || a.street || a.address || a.line1, primary: a.is_primary ?? a.primary })), contacts: contacts.map((c: any) => ({ uuid: c.uuid, name: [c.first_name, c.last_name].join(' '), primary: c.is_primary ?? c.primary })), sentAddressBelongsToCustomer: addrOk };
+  const addr = addrOk ? full.customer_address_uuid : (addrs.find((a: any) => a?.is_primary || a?.primary) || addrs[0])?.uuid || full.customer_address_uuid;
+  const refPlans = (refInfo?.proposalServicePlans || []).map((p: any) => p.service_plan_uuid).filter(Boolean);
+  const minimal = { title: full.title, company_location_uuid: full.company_location_uuid, customer_uuid: full.customer_uuid, customer_address_uuid: addr, proposal_template_uuid: full.proposal_template_uuid };
+  const withContact = contactUuid ? { customer_contact_uuid: contactUuid } : {};
+  let created: any = null;
+  const plan: [string, any][] = [
+    ['minimal + address', minimal],
+    ['minimal + address + contact', { ...minimal, ...withContact }],
+    ['minimal + contact + status draft', { ...minimal, ...withContact, status_uuid: '' }],
+    ['+ service plans (from reference proposal)', { ...minimal, ...withContact, service_plan_uuids: refPlans }],
+    ['+ line items', { ...minimal, ...withContact, service_plan_uuids: refPlans, proposal_values: full.proposal_values }],
+    ['full + contact', { ...full, customer_address_uuid: addr, ...withContact, service_plan_uuids: refPlans }],
+  ];
+  for (const [label, body] of plan) { if (created) break; created = await tryBody(label, body); }
+  return NextResponse.json({ mode: 'APPLIED', created, attempts, custInfo, refInfo, sentLocation: full.company_location_uuid, sentAddress: full.customer_address_uuid });
 }
