@@ -27,6 +27,8 @@ export async function GET(req: NextRequest) {
       defaultServicePlanUuids: ptd.default_service_plan_uuids,
       proposalServicePlans: (d.proposal_service_plans || []).map((p: any) => ({ uuid: p.uuid, service_plan_uuid: p.service_plan_uuid || p.service_plan?.uuid, name: p.service_plan?.name || p.name })),
       customerContact: d.customer_contact?.uuid,
+      user: d.user ? { uuid: d.user.uuid, name: [d.user.first_name, d.user.last_name].join(' ') || d.user.name } : null,
+      referralUser: d.referral_user?.uuid || null,
     };
   }
 
@@ -66,19 +68,21 @@ export async function GET(req: NextRequest) {
   const addrs = findArr(cust, /address/i), contacts = findArr(cust, /contact/i);
   const contactUuid = (contacts.find((c: any) => c?.is_primary || c?.primary) || contacts[0])?.uuid || cust.customer_contact?.uuid || cust.primary_contact?.uuid || null;
   const addrOk = addrs.some((a: any) => a?.uuid === full.customer_address_uuid);
-  const custInfo = { keys: Object.keys(cust).slice(0, 50), addresses: addrs.map((a: any) => ({ uuid: a.uuid, line: a.address_line_1 || a.street || a.address || a.line1, primary: a.is_primary ?? a.primary })), contacts: contacts.map((c: any) => ({ uuid: c.uuid, name: [c.first_name, c.last_name].join(' '), primary: c.is_primary ?? c.primary })), sentAddressBelongsToCustomer: addrOk };
+  const custInfo = { companyLocation: cust.company_location?.uuid, integrationType: cust.integration_type, keys: Object.keys(cust).slice(0, 50), addresses: addrs.map((a: any) => ({ uuid: a.uuid, line: a.address_line_1 || a.street || a.address || a.line1, primary: a.is_primary ?? a.primary })), contacts: contacts.map((c: any) => ({ uuid: c.uuid, name: [c.first_name, c.last_name].join(' '), primary: c.is_primary ?? c.primary })), sentAddressBelongsToCustomer: addrOk };
   const addr = addrOk ? full.customer_address_uuid : (addrs.find((a: any) => a?.is_primary || a?.primary) || addrs[0])?.uuid || full.customer_address_uuid;
   const refPlans = (refInfo?.proposalServicePlans || []).map((p: any) => p.service_plan_uuid).filter(Boolean);
   const minimal = { title: full.title, company_location_uuid: full.company_location_uuid, customer_uuid: full.customer_uuid, customer_address_uuid: addr, proposal_template_uuid: full.proposal_template_uuid };
   const withContact = contactUuid ? { customer_contact_uuid: contactUuid } : {};
   let created: any = null;
+  const custLoc = cust.company_location?.uuid || null;
+  const userUuid = refInfo?.user?.uuid || null;
+  const base = { ...minimal, ...withContact, ...(custLoc ? { company_location_uuid: custLoc } : {}) };
   const plan: [string, any][] = [
-    ['minimal + address', minimal],
-    ['minimal + address + contact', { ...minimal, ...withContact }],
-    ['minimal + contact + status draft', { ...minimal, ...withContact, status_uuid: '' }],
-    ['+ service plans (from reference proposal)', { ...minimal, ...withContact, service_plan_uuids: refPlans }],
-    ['+ line items', { ...minimal, ...withContact, service_plan_uuids: refPlans, proposal_values: full.proposal_values }],
-    ['full + contact', { ...full, customer_address_uuid: addr, ...withContact, service_plan_uuids: refPlans }],
+    ["minimal, customer's own location", base],
+    ['+ user_uuid (prepared by)', { ...base, user_uuid: userUuid }],
+    ['+ user_uuid + status draft', { ...base, user_uuid: userUuid, status_uuid: '' }],
+    ['+ team_member_uuid', { ...base, team_member_uuid: userUuid }],
+    ['+ docs-style empty arrays', { ...base, user_uuid: userUuid, service_plan_uuids: refPlans, tag_uuids: [], proposal_integrations: [], settings: [], metadata: {}, proposal_values: { pricingGroupValues: {} } }],
   ];
   for (const [label, body] of plan) { if (created) break; created = await tryBody(label, body); }
   return NextResponse.json({ mode: 'APPLIED', created, attempts, custInfo, refInfo, sentLocation: full.company_location_uuid, sentAddress: full.customer_address_uuid });
