@@ -57,7 +57,7 @@ function legacyRoleAccess(role: string | undefined, moduleKey: ModuleKey): boole
     'Accounts Receivable': ['ar', 'kpi'],
     Dispatch: ['dispatch'],
     CSR: ['csr', 'dialpad'],
-    'Project Manager': ['leads', 'estimate-builder'],
+    'Project Manager': ['leads'],
     Technician: ['field-performance'],
   };
   return (map[role] || []).includes(moduleKey);
