@@ -13,6 +13,21 @@ const OFFICES: Record<string, { key: string; token: string; officeId: number }> 
   CStat: { key: process.env.FIELDROUTES_KEY_CSTAT!, token: process.env.FIELDROUTES_TOKEN_CSTAT!, officeId: 4 },
 };
 
+// FieldRoutes sometimes answers with success:false (rate limit / hiccup). Retry, and remember failures so the
+// post says so instead of silently showing fewer leads or "Unassigned".
+const frFailures: string[] = [];
+async function frGet(url: string, what: string): Promise<any> {
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const j = await fetch(url, { cache: 'no-store' }).then(r => r.json());
+      if (j && j.success !== false) return j;
+    } catch { /* retry */ }
+    await new Promise(r => setTimeout(r, 1500 * attempt));
+  }
+  frFailures.push(what);
+  return {};
+}
+
 function fmtDate(d: Date) { return d.toISOString().split('T')[0]; }
 function fmtDisplay(dateStr: string) {
   const d = new Date(dateStr + 'T00:00:00Z');
@@ -25,6 +40,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  frFailures.length = 0;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
@@ -46,7 +62,7 @@ export async function GET(req: NextRequest) {
 
     try {
       // 1. Search for upcoming appointments
-      const searchData = await fetch(`${BASE_URL}/appointment/search?officeIDs=${cfg.officeId}&dateStart=${tomorrowStr}&dateEnd=${farFutureStr}&${auth}`).then(r => r.json());
+      const searchData = await frGet(`${BASE_URL}/appointment/search?officeIDs=${cfg.officeId}&dateStart=${tomorrowStr}&dateEnd=${farFutureStr}&${auth}`, `${officeName} appointment search`);
       const apptIds: number[] = searchData.appointmentIDs || [];
       if (apptIds.length === 0) continue;
 
@@ -54,7 +70,7 @@ export async function GET(req: NextRequest) {
       const allAppts: any[] = [];
       for (let i = 0; i < apptIds.length; i += 100) {
         const batch = apptIds.slice(i, i + 100);
-        const apptData = await fetch(`${BASE_URL}/appointment/get?appointmentIDs=${batch.join(',')}&${auth}`).then(r => r.json());
+        const apptData = await frGet(`${BASE_URL}/appointment/get?appointmentIDs=${batch.join(',')}&${auth}`, `${officeName} appointments`);
         const prop = apptData.propertyName;
         if (apptData.success && prop && apptData[prop]) {
           const items = Array.isArray(apptData[prop]) ? apptData[prop] : Object.values(apptData[prop] as object);
@@ -77,7 +93,7 @@ export async function GET(req: NextRequest) {
       const routeToTech: Record<string, string> = {};
       for (let i = 0; i < routeIds.length; i += 100) {
         const batch = routeIds.slice(i, i + 100);
-        const routeData = await fetch(`${BASE_URL}/route/get?routeIDs=${batch.join(',')}&${auth}`).then(r => r.json());
+        const routeData = await frGet(`${BASE_URL}/route/get?routeIDs=${batch.length === 1 ? batch[0] + ',' + batch[0] : batch.join(',')}&${auth}`, `${officeName} routes`);
         const prop = routeData.propertyName;
         const routes: any[] = prop && routeData[prop] ? (Array.isArray(routeData[prop]) ? routeData[prop] : Object.values(routeData[prop] as object)) : [];
         for (const route of routes) {
@@ -94,7 +110,7 @@ export async function GET(req: NextRequest) {
       const empMap: Record<string, string> = {};
       for (let i = 0; i < empIds.length; i += 100) {
         const batch = empIds.slice(i, i + 100);
-        const empData = await fetch(`${BASE_URL}/employee/get?employeeIDs=${batch.join(',')}&${auth}`).then(r => r.json());
+        const empData = await frGet(`${BASE_URL}/employee/get?employeeIDs=${batch.length === 1 ? batch[0] + ',' + batch[0] : batch.join(',')}&${auth}`, `${officeName} employee names`);
         empData.employees?.forEach((e: any) => {
           empMap[String(e.employeeID)] = `${e.fname} ${e.lname}`.trim();
         });
@@ -144,11 +160,15 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  if (frFailures.length) {
+    lines.push('');
+    lines.push(`_FieldRoutes didn't respond for: ${[...new Set(frFailures)].join(', ')}. Counts may be low or show Unassigned._`);
+  }
   const message = lines.join('\n');
   if (debug) {
     const why: Record<string, number> = {};
     unassignedDetail.forEach(u => { why[u.why] = (why[u.why] || 0) + 1; });
-    return NextResponse.json({ debug: true, ranAtUTC: new Date().toISOString(), tomorrowStr, total, byOffice, unassignedWhy: why, unassigned: unassignedDetail, message });
+    return NextResponse.json({ debug: true, ranAtUTC: new Date().toISOString(), tomorrowStr, total, byOffice, frFailures, unassignedWhy: why, unassigned: unassignedDetail, message });
   }
   const SLACK_WEBHOOK = process.env.SLACK_WEBHOOK_ADS!;
   if (SLACK_WEBHOOK) {
