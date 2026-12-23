@@ -187,6 +187,18 @@ export async function computeCommission(pmName: string, year: number, month1to12
     }
   }
 
+  // Manual pre-period adjustments (e.g. a job removed from a PM's booked revenue after a refund), set by an admin
+  // and stored in appSetting 'commission_preperiod_adj' keyed "<pmName>|YYYY-MM". Added on top of the automatic delta.
+  const monthKeyStr = start.toISOString().slice(0, 7);
+  try {
+    const row = await prisma.appSetting.findUnique({ where: { key: 'commission_preperiod_adj' } });
+    const adj: Record<string, { amount: number; note?: string }[]> = row ? JSON.parse(row.value) : {};
+    for (const a of adj[`${pmName}|${monthKeyStr}`] || []) {
+      prePeriodDelta += Number(a.amount) || 0;
+      deltaDetail.push({ month: 'manual', asPaid: 0, liveNow: 0, delta: Number(a.amount) || 0, note: a.note || '' } as any);
+    }
+  } catch { /* no manual adjustments */ }
+
   const adjustedRevenue = rev.totalRevenue + prePeriodDelta;
   const wildlife = plan ? wildlifeCommission(plan.method as CommissionMethod, plan.tiers, adjustedRevenue, rev.leadCount) : 0;
 
