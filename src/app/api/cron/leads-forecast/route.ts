@@ -36,6 +36,9 @@ export async function GET(req: NextRequest) {
 
   const byOffice: Record<string, number> = { DFW: 0, ATX: 0, OKC: 0, CStat: 0 };
   const byPmDate: Record<string, Record<string, number>> = {};
+  const debug = searchParams.get('debug') === '1';
+  const unassignedDetail: any[] = [];
+  const routeInfo: Record<string, any> = {};
 
   for (const [officeName, cfg] of Object.entries(OFFICES)) {
     if (!cfg.key || !cfg.token) continue;
@@ -78,6 +81,7 @@ export async function GET(req: NextRequest) {
         const prop = routeData.propertyName;
         const routes: any[] = prop && routeData[prop] ? (Array.isArray(routeData[prop]) ? routeData[prop] : Object.values(routeData[prop] as object)) : [];
         for (const route of routes) {
+          routeInfo[`${officeName}:${route.routeID}`] = { title: route.title || route.groupTitle || null, assignedTech: route.assignedTech, additionalTechs: route.additionalTechs || null, date: route.date };
           if (route.assignedTech && route.assignedTech !== '0') {
             routeToTech[String(route.routeID)] = String(route.assignedTech);
           }
@@ -102,6 +106,12 @@ export async function GET(req: NextRequest) {
         const routeId = String(appt.routeID || '0');
         const techId = routeToTech[routeId] || '0';
         const pmName = empMap[techId] || `Unassigned`;
+        if (debug && pmName === 'Unassigned') {
+          const ri = routeInfo[`${officeName}:${routeId}`];
+          unassignedDetail.push({ office: officeName, date: (appt.date || '').split('T')[0], appointmentID: appt.appointmentID, customerID: appt.customerID, type: appt.type,
+            routeID: routeId, why: routeId === '0' ? 'not on a route' : !ri ? 'route not returned by FR' : (!ri.assignedTech || ri.assignedTech === '0') ? 'route has no assigned tech' : 'tech name not found',
+            route: ri || null, techId, servicedBy: appt.servicedBy, employeeID: appt.employeeID });
+        }
         const dateStr = (appt.date || '').split('T')[0] || String(appt.date || '');
         if (!dateStr) continue;
         if (!byPmDate[pmName]) byPmDate[pmName] = {};
@@ -135,6 +145,11 @@ export async function GET(req: NextRequest) {
   }
 
   const message = lines.join('\n');
+  if (debug) {
+    const why: Record<string, number> = {};
+    unassignedDetail.forEach(u => { why[u.why] = (why[u.why] || 0) + 1; });
+    return NextResponse.json({ debug: true, ranAtUTC: new Date().toISOString(), tomorrowStr, total, byOffice, unassignedWhy: why, unassigned: unassignedDetail, message });
+  }
   const SLACK_WEBHOOK = process.env.SLACK_WEBHOOK_ADS!;
   if (SLACK_WEBHOOK) {
     await fetch(SLACK_WEBHOOK, {
